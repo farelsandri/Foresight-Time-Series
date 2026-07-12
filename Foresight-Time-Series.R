@@ -420,19 +420,135 @@ server <- function(input, output, session) {
                 h3("Panduan Mulai Cepat untuk Pengguna Awam 🚀", style = "font-weight: 700; margin-top: 0; color: #ffffff !important;"),
                 p("Dashboard ini dirancang untuk mempermudah Anda menganalisis dan memproyeksikan data runtun waktu (time series) secara otomatis menggunakan metode statistik tingkat lanjut."),
                 hr(style = "border-top: 1px solid rgba(255,255,255,0.15);"),
-                p(HTML("Klik tombol <b>Browse...</b> di sidebar kiri untuk mengunggah berkas CSV atau Excel data Anda."))
+                fluidRow(
+                  column(4,
+                         div(style = "background: rgba(0, 123, 255, 0.15); padding: 20px; border-radius: 12px; border: 1px solid rgba(0, 123, 255, 0.35); height: 260px;",
+                             h4("1. Pilih & Unggah Data 📂", style = "font-weight: 600; color: #ffffff !important; margin-top: 0;"),
+                             p(HTML("Klik tombol <b>Browse...</b> di sidebar kiri.")),
+                             p("Unggah file data Anda (CSV/Excel). Pastikan file memiliki kolom Tahun, Bulan, dan data angka variabel Anda.", style = "font-size: 13px; color: #cbd5e1 !important;", class = "onboarding-subtext")
+                         )
+                  ),
+                  column(4,
+                         div(style = "background: rgba(40, 167, 69, 0.15); padding: 20px; border-radius: 12px; border: 1px solid rgba(40, 167, 69, 0.35); height: 260px;",
+                             h4("2. Analisis & Simulasi 📊", style = "font-weight: 600; color: #ffffff !important; margin-top: 0;"),
+                             p(HTML("Gunakan <b>Data Editor</b> untuk melihat data Anda, mengedit sel, atau menambahkan baris baru secara dinamis.")),
+                             p("Anda juga dapat menyimulasikan dampak shock krisis (skenario ekstrim) pada data terbaru.", style = "font-size: 13px; color: #cbd5e1 !important;", class = "onboarding-subtext")
+                         )
+                  ),
+                  column(4,
+                         div(style = "background: rgba(23, 162, 184, 0.15); padding: 20px; border-radius: 12px; border: 1px solid rgba(23, 162, 184, 0.35); height: 260px;",
+                             h4("3. Lihat Hasil Peramalan 🏆", style = "font-weight: 600; color: #ffffff !important; margin-top: 0;"),
+                             p(HTML("Buka tab <b>Komparasi Akurasi</b> untuk melihat metode terbaik dengan galat terkecil.")),
+                             p(HTML("Lihat grafik proyeksi masa depan di tab <b>Proyeksi Masa Depan</b> dan uji kelayakan di tab <b>Diagnostik Sisaan</b>."), style = "font-size: 13px; color: #cbd5e1 !important;", class = "onboarding-subtext")
+                         )
+                  )
+                ),
+                br(),
+                h4("💡 Tips Penting:", style = "font-weight: 700; margin-top: 10px; color: #ffffff !important;"),
+                tags$ul(style = "color: #ffffff !important;",
+                        tags$li("Frekuensi data bawaan diset ke Bulanan (12). Anda dapat menggantinya ke Mingguan atau Tahunan di sidebar kiri sesuai jenis data Anda."),
+                        tags$li("Aktifkan 'Bersihkan Outlier Otomatis' jika data Anda memiliki lonjakan ekstrem yang tidak wajar."),
+                        tags$li("Klik tombol 'Panduan Penggunaan' di sidebar kiri kapan saja jika Anda membutuhkan penjelasan lebih detail.")
+                )
             )
         )
       )
     } else {
       tabBox(width = 12,
              tabPanel("Data Editor & Data Splitting",
-                      p("Berkas berhasil dimuat! Setup dasar framework R Shiny telah berhasil berjalan."))
+                      fluidRow(
+                        valueBoxOutput("total_rows_box", width = 4),
+                        valueBoxOutput("year_range_box", width = 4),
+                        valueBoxOutput("avg_value_box", width = 4)
+                      ),
+                      br(),
+                      fluidRow(
+                        box(title = "Preview Data yang di Input", width = 7, status = "primary", solidHeader = TRUE,
+                            DTOutput("table_clean"), br(),
+                            actionButton("btn_add", "Tambah Baris Baru", icon = icon("plus"), class = "btn-success"),
+                            downloadButton("download_data", "Download Data CSV", class = "btn-info"),
+                            actionButton("reset_data", "Reset Data ke Awal", icon = icon("refresh"), class = "btn-danger"),
+                            actionButton("btn_del", "Hapus Baris Terpilih", icon = icon("trash"), class = "btn-danger")),
+                        box(title = "Simulasi Shock Analysis", width = 5, status = "danger", solidHeader = TRUE,
+                            numericInput("shock_val", "Besaran Shock:", value = -15000),
+                            uiOutput("shock_context"),
+                            numericInput("shock_duration", "Durasi Efek Shock (Bulan):", value = 3, min = 1),
+                            actionButton("btn_shock", "Terapkan Efek Shock ke Data", icon = icon("bolt"), class = "btn-danger"),
+                            actionButton("btn_reset_shock", "Reset ke Data Asli", icon = icon("undo"), class = "btn-default"))
+                      ),
+                      fluidRow(
+                        box(title = "Uji Stasioneritas Data Terkini (ADF Test)", width = 12, status = "warning",
+                            radioButtons("plot_diff_choice", "Tampilkan Grafik Stasioneritas:",
+                                         choices = c("Data Terkini (d=0)" = 0, "Differencing 1 (d=1)" = 1, "Differencing 2 (d=2)" = 2), inline = TRUE),
+                            withSpinner(plotOutput("preview_diff_plot"), type = 8, color = "#3c8dbc"),
+                            uiOutput("adf_preview_test"))
+                      )),
+             tabPanel("Dekomposisi Runtun Waktu",
+                      fluidRow(
+                        box(title = "Pembedahan Komponen (Trend, Musiman, & Acak)", width = 12, status = "primary", solidHeader = TRUE,
+                            withSpinner(plotOutput("decomp_plot"), type = 8, color = "#3c8dbc"))
+                      )),
+             tabPanel("Komparasi Akurasi (Train vs Test Split)",
+                      fluidRow(
+                        box(title = "Tabel Akurasi Komparatif & Perbandingan Visual (Diuji pada Data Testing)", width = 12, status = "success", solidHeader = TRUE,
+                            fluidRow(
+                              column(width = 5,
+                                     tableOutput("accuracy_table"), br(),
+                                     downloadButton("download_forecast", "Download Angka Hasil Ramalan (CSV)", class = "btn-primary")
+                              ),
+                              column(width = 7,
+                                     withSpinner(plotlyOutput("accuracy_bar_plot", height = "280px"), type = 8, color = "#3c8dbc")
+                              )
+                            ))
+                      ),
+                      fluidRow(
+                        box(title = "Grafik Validasi Model (Data Historis vs Hasil Ramalan vs Data Testing)", width = 12, status = "info", solidHeader = TRUE,
+                            withSpinner(plotlyOutput("comparison_plot", height = "500px"), type = 8, color = "#3c8dbc"))
+                      ))
       )
     }
   })
   
   v <- reactiveValues(data = NULL, original_backup = NULL, raw_data = NULL)
+  
+  # Tour Guide Modal Dialog
+  observeEvent(input$btn_guide, {
+    showModal(modalDialog(
+      title = tags$div(
+        style = "display: flex; align-items: center;",
+        icon("info-circle", class = "text-info", style = "margin-right: 10px; font-size: 24px;"),
+        tags$h3("Panduan Penggunaan Aplikasi", style = "margin: 0; font-weight: 700; color: #2c3e50;")
+      ),
+      easyClose = TRUE,
+      footer = modalButton("Tutup", icon = icon("times")),
+      size = "m",
+      HTML("
+        <div style='font-size: 15px; line-height: 1.6;'>
+          <p>Selamat datang di <b>Dashboard Peramalan Runtun Waktu</b>. Silakan ikuti langkah-langkah berikut untuk menganalisis data Anda:</p>
+          <hr style='margin: 10px 0;'>
+          <ol style='padding-left: 20px;'>
+            <li style='margin-bottom: 12px;'>
+              <b>1. Upload Data</b><br>
+              Gunakan tombol <i>'Pilih File yang Ingin di Analisis'</i> di sidebar kiri untuk mengunggah berkas Excel (.xlsx/.xls) atau CSV Anda.
+            </li>
+            <li style='margin-bottom: 12px;'>
+              <b>2. Cek Stasioneritas</b><br>
+              Lihat hasil <b>Uji ADF (Augmented Dickey-Fuller)</b> di bagian bawah tab pertama untuk mengecek apakah data sudah stasioner (p-value < 0.05). Jika belum, ubah grafik stasioneritas ke d=1 atau d=2.
+            </li>
+            <li style='margin-bottom: 12px;'>
+              <b>3. Simulasi Shock</b><br>
+              Simulasikan skenario lonjakan atau krisis pada kotak <i>'Simulasi Shock Analysis'</i> dengan memasukkan besaran shock dan durasinya, lalu klik <i>'Terapkan Efek Shock ke Data'</i>.
+            </li>
+            <li style='margin-bottom: 12px;'>
+              <b>4. Cek Komparasi</b><br>
+              Buka tab <i>'Komparasi Akurasi'</i> untuk melihat perbandingan performa model (SES, DES, TES, ARIMA) dan rekomendasi model terbaik berdasarkan nilai MAPE & RMSE terkecil.
+            </li>
+          </ol>
+        </div>
+      ")
+    ))
+  })
+  
   
   # Pipeline Parsing Universal (Otomatis Merapikan Header & Nama Negara ke Kolom Atas)
   observeEvent(input$file, {
@@ -621,11 +737,471 @@ server <- function(input, output, session) {
   })
   
   
+  # Dropdown Pilihan Variabel secara Dinamis di Sidebar Menu
   output$select_y_variable <- renderUI({
     req(v$data)
     kolom_tersedia <- colnames(v$data)[3:ncol(v$data)]
     selectInput("selected_y", "Pilih Kelompok / Variabel (Y):", choices = kolom_tersedia)
   })
+  
+  
+  # Value Box: Total Baris Data
+  output$total_rows_box <- renderValueBox({
+    if (is.null(v$data)) {
+      valueBox(
+        value = "0",
+        subtitle = "Total Baris Data",
+        icon = icon("table"),
+        color = "blue"
+      )
+    } else {
+      valueBox(
+        value = format(nrow(v$data), big.mark = ","),
+        subtitle = "Total Baris Data",
+        icon = icon("table"),
+        color = "blue"
+      )
+    }
+  })
+  
+  # Value Box: Rentang Tahun (Awal - Akhir)
+  output$year_range_box <- renderValueBox({
+    if (is.null(v$data)) {
+      valueBox(
+        value = "-",
+        subtitle = "Rentang Tahun (Awal - Akhir)",
+        icon = icon("calendar"),
+        color = "green"
+      )
+    } else {
+      years <- as.numeric(v$data$Tahun)
+      if (length(years) > 0 && !any(is.na(years))) {
+        range_str <- paste0(min(years), " - ", max(years))
+      } else {
+        range_str <- "-"
+      }
+      valueBox(
+        value = range_str,
+        subtitle = "Rentang Tahun (Awal - Akhir)",
+        icon = icon("calendar"),
+        color = "green"
+      )
+    }
+  })
+  
+  # Value Box: Rata-rata Nilai (dari variabel Y yang dipilih)
+  output$avg_value_box <- renderValueBox({
+    if (is.null(v$data) || is.null(input$selected_y) || !(input$selected_y %in% colnames(v$data))) {
+      valueBox(
+        value = "-",
+        subtitle = "Rata-rata Nilai (Y Terpilih)",
+        icon = icon("chart-line"),
+        color = "purple"
+      )
+    } else {
+      val <- mean(v$data[[input$selected_y]], na.rm = TRUE)
+      formatted_val <- if (is.na(val)) "-" else format(round(val, 2), big.mark = ",")
+      valueBox(
+        value = formatted_val,
+        subtitle = paste0("Rata-rata Nilai (", input$selected_y, ")"),
+        icon = icon("chart-line"),
+        color = "purple"
+      )
+    }
+  })
+  
+  
+  # Download clean data as CSV
+  output$download_data <- downloadHandler(
+    filename = function() {
+      paste0("data_clean_", Sys.Date(), ".csv")
+    },
+    content = function(file) {
+      req(v$data)
+      write.csv(v$data, file, row.names = FALSE)
+    }
+  )
+  
+  
+  # Reset data to original uploaded backup
+  observeEvent(input$reset_data, {
+    req(v$raw_data)
+    v$data <- v$raw_data
+    showNotification("Data berhasil direset ke kondisi awal unggahan.", type = "warning")
+  })
+  
+  
+  # Dynamic percentage text context for Shock Analysis
+  output$shock_context <- renderUI({
+    req(v$data, input$selected_y, input$shock_val)
+    mean_val <- mean(v$data[[input$selected_y]], na.rm = TRUE)
+    if (is.na(mean_val) || mean_val == 0) {
+      return(HTML("<div style='color: #666; font-size: 13px; margin: 5px 0;'>💡 Rata-rata data tidak valid.</div>"))
+    }
+    
+    pct <- (input$shock_val / mean_val) * 100
+    
+    if (pct < 0) {
+      color_style <- "color: #bd2130;" # Red
+    } else {
+      color_style <- "color: #1e7e34;" # Green
+    }
+    
+    HTML(paste0(
+      "<div style='margin-top: 5px; margin-bottom: 10px; font-size: 13px; ", color_style, " font-weight: bold;'>",
+      "  💡 Skenario ini akan mengubah nilai variabel sebesar ", round(pct, 2), "% dari rata-rata.",
+      "</div>"
+    ))
+  })
+  
+  
+  # Event Handling Edit Sel Tabel Manual
+  observeEvent(input$table_clean_cell_edit, {
+    info <- input$table_clean_cell_edit
+    v$data[info$row, info$col] <- info$value
+  })
+  
+  
+  # Event Handling Tambah Baris Baru
+  observeEvent(input$btn_add, {
+    req(v$data)
+    df_curr <- v$data
+    n <- nrow(df_curr)
+    tahun_terakhir <- as.numeric(df_curr$Tahun[n])
+    bulan_terakhir <- df_curr$Bulan[n]
+    bulan_indo <- c("Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember")
+    idx <- match(bulan_terakhir, bulan_indo)
+    
+    if (idx == 12) { bulan_baru <- "Januari"; tahun_baru <- tahun_terakhir + 1 } else { bulan_baru <- bulan_indo[idx + 1]; tahun_baru <- tahun_terakhir }
+    
+    baris_baru <- df_curr[n, ]
+    baris_baru$Tahun <- as.character(tahun_baru)
+    baris_baru$Bulan <- bulan_baru
+    for(c in 3:ncol(baris_baru)) baris_baru[1, c] <- round(mean(df_curr[, c], na.rm=TRUE), 0)
+    
+    v$data <- rbind(df_curr, baris_baru)
+  })
+  
+  
+  # Event Handling Hapus Baris
+  observeEvent(input$btn_del, {
+    req(v$data)
+    sel <- input$table_clean_rows_selected
+    if (length(sel) > 0) v$data <- v$data[-sel, ]
+  })
+  
+  
+  # Logika Shock Analysis
+  observeEvent(input$btn_shock, {
+    req(v$data, input$selected_y)
+    df_shock <- v$data
+    n <- nrow(df_shock)
+    durasi <- min(input$shock_duration, n)
+    start_idx <- n - durasi + 1
+    
+    df_shock[start_idx:n, input$selected_y] <- df_shock[start_idx:n, input$selected_y] + input$shock_val
+    df_shock[df_shock[, input$selected_y] < 0, input$selected_y] <- 0
+    v$data <- df_shock
+    showNotification(paste("Simulasi Shock Berhasil Diterapkan ke Variabel", input$selected_y), type = "warning")
+  })
+  
+  observeEvent(input$btn_reset_shock, {
+    req(v$original_backup)
+    v$data <- v$original_backup
+    showNotification("Data berhasil dikembalikan ke format original.", type = "message")
+  })
+  
+  
+  # Konversi Data ke Objek Time Series Penuh
+  ts_full <- reactive({
+    req(v$data, input$selected_y)
+    df <- v$data
+    v_freq <- as.numeric(input$freq_choice)
+    start_y <- as.numeric(df$Tahun[1])
+    bulan_indo <- c("Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember")
+    start_m <- match(df$Bulan[1], bulan_indo)
+    if(is.na(start_m)) start_m <- 1
+    ts(df[[input$selected_y]], start = c(start_y, start_m), frequency = v_freq)
+  })
+  
+  ts_clean_final <- reactive({ req(ts_full()); na.interp(ts_full()) })
+  
+  # Pembagian Data Menjadi Train vs Test
+  ts_train <- reactive({
+    req(ts_clean_final())
+    total_len <- length(ts_clean_final())
+    split_point <- round(total_len * (input$train_ratio / 100))
+    res <- subset(ts_clean_final(), end = split_point)
+    if (input$use_tsclean) {
+      res <- forecast::tsclean(res)
+    }
+    return(res)
+  })
+  
+  # Pembagian Data Menjadi Testing
+  ts_test <- reactive({
+    req(ts_clean_final())
+    total_len <- length(ts_clean_final())
+    split_point <- round(total_len * (input$train_ratio / 100))
+    res <- subset(ts_clean_final(), start = split_point + 1)
+    if (input$use_tsclean) {
+      res <- forecast::tsclean(res)
+    }
+    return(res)
+  })
+  
+  
+  # Render DT Table Editor (DENGAN HEADER RESMI WARNA BIRU YANG BERSIH DI PALING ATAS)
+  output$table_clean <- renderDT({
+    req(v$data)
+    datatable(v$data, 
+              editable = 'cell', 
+              selection = 'single', 
+              rownames = FALSE, # Matikan penomoran baris kiri agar header sinkron sempurna
+              options = list(
+                pageLength = 8, 
+                dom = 'tp', 
+                scrollX = TRUE,
+                initComplete = JS(
+                  "function(settings, json) {",
+                  "$(this.api().table().header()).css({'background-color': '#2ca02c', 'color': '#fff', 'font-weight': 'bold'});",
+                  "}"
+                )
+              ))
+  })
+  
+  
+  # Tab Preview: Uji Stasioneritas
+  output$preview_diff_plot <- renderPlot({
+    req(ts_clean_final())
+    d <- as.numeric(input$plot_diff_choice)
+    p_data <- if(d == 0) ts_clean_final() else diff(ts_clean_final(), differences = d)
+    autoplot(p_data) + theme_minimal() + labs(title = paste("Plot Data Terkini (d =", d, ")"), y = "Nilai")
+  })
+  
+  output$adf_preview_test <- renderUI({
+    req(ts_clean_final())
+    d <- as.numeric(input$plot_diff_choice)
+    p_data <- if(d == 0) ts_clean_final() else diff(ts_clean_final(), differences = d)
+    
+    # Run ADF test safely
+    test_res <- tryCatch({
+      tseries::adf.test(p_data)
+    }, error = function(e) {
+      NULL
+    })
+    
+    if (is.null(test_res)) {
+      return(HTML("<div style='color: #d39e00; font-weight: bold; margin-top: 15px;'>Uji ADF tidak dapat dijalankan (Data tidak mencukupi atau konstan).</div>"))
+    }
+    
+    pval <- test_res$p.value
+    stat_val <- test_res$statistic
+    alternative <- test_res$alternative
+    
+    if (pval < 0.05) {
+      status_html <- "<span style='color: #137333; font-weight: bold; font-size: 15px;'>✅ Data Sudah Stasioner</span>"
+      bg_color <- "#e6f4ea"
+      border_color <- "#137333"
+    } else {
+      status_html <- "<span style='color: #c5221f; font-weight: bold; font-size: 15px;'>❌ Data Belum Stasioner</span>"
+      bg_color <- "#fce8e6"
+      border_color <- "#c5221f"
+    }
+    
+    HTML(paste0(
+      "<div style='border: 1px solid ", border_color, "; padding: 15px; border-radius: 8px; background-color: ", bg_color, "; margin-top: 15px;'>",
+      "  <h4 style='margin-top: 0; font-weight: 600; color: #333;'>Hasil Uji Augmented Dickey-Fuller (ADF Test):</h4>",
+      "  <table style='width: 100%; max-width: 500px; margin-bottom: 10px; border-collapse: collapse;'>",
+      "    <tr><td style='padding: 4px 0; color: #5f6368;'>Statistik Dickey-Fuller:</td><td style='font-weight: 500;'>", round(stat_val, 4), "</td></tr>",
+      "    <tr><td style='padding: 4px 0; color: #5f6368;'>p-value:</td><td style='font-weight: 500;'>", round(pval, 4), "</td></tr>",
+      "    <tr><td style='padding: 4px 0; color: #5f6368;'>Hipotesis Alternatif:</td><td style='font-style: italic;'>", alternative, "</td></tr>",
+      "  </table>",
+      "  <div style='font-size: 15px; margin-top: 10px;'>Status Stasioneritas: ", status_html, "</div>",
+      "  <div style='font-size: 12px; color: #5f6368; margin-top: 8px;'>*Keterangan: p-value < 0.05 menunjukkan bahwa data tidak memiliki unit root (stasioner) pada alpha 5%.</div>",
+      "</div>"
+    ))
+  })
+  
+  
+  # Logika Render Visualisasi Dekomposisi Data
+  output$decomp_plot <- renderPlot({
+    req(ts_clean_final())
+    if(frequency(ts_clean_final()) <= 1) { stop("Dekomposisi membutuhkan frekuensi data musiman (Frekuensi > 1).") }
+    decomp <- stl(ts_clean_final(), s.window = "periodic")
+    autoplot(decomp) + theme_minimal() + labs(title = paste("Hasil Dekomposisi STL Variabel:", input$selected_y))
+  })
+  
+  
+  # --- PROSES MODELING ---
+  h_test <- reactive({ req(ts_test()); length(ts_test()) })
+  
+  model_ses   <- reactive({ req(ts_train()); ses(ts_train(), h = h_test()) })
+  model_des   <- reactive({ req(ts_train()); holt(ts_train(), h = h_test()) })
+  model_tes   <- reactive({ 
+    req(ts_train()) 
+    tryCatch({ forecast(ets(ts_train(), model = "AAA"), h = h_test()) }, 
+             error = function(e) { tryCatch({ forecast(ets(ts_train()), h = h_test()) }, 
+                                            error = function(err) { forecast(ses(ts_train()), h = h_test()) }) }) 
+  })
+  model_arima <- reactive({ 
+    req(ts_train())
+    if (input$custom_arima) {
+      tryCatch({
+        fit <- Arima(ts_train(), order = c(input$arima_p, input$arima_d, input$arima_q))
+        forecast(fit, h = h_test())
+      }, error = function(e) {
+        showNotification("Parameter ARIMA manual tidak valid untuk data ini. Menggunakan Auto ARIMA.", type = "warning")
+        tryCatch({ forecast(auto.arima(ts_train(), seasonal = TRUE), h = h_test()) }, 
+                 error = function(err) { forecast(auto.arima(ts_train(), seasonal = FALSE), h = h_test()) })
+      })
+    } else {
+      tryCatch({ forecast(auto.arima(ts_train(), seasonal = TRUE), h = h_test()) }, 
+               error = function(e) { forecast(auto.arima(ts_train(), seasonal = FALSE), h = h_test()) }) 
+    }
+  })
+  
+  
+  # --- MATRIKS EVALUASI AKURASI DENGAN PROTEKSI PANJANG VEKTOR ---
+  accuracy_summary <- reactive({
+    req(model_ses(), model_des(), model_tes(), model_arima(), ts_test(), input$selected_methods)
+    
+    min_len <- min(length(ts_test()), length(model_ses()$mean))
+    ts_test_trimmed <- subset(ts_test(), end = min_len)
+    df_list <- list()
+    
+    if("SES" %in% input$selected_methods) { 
+      pred <- subset(model_ses()$mean, end = min_len)
+      acc <- accuracy(pred, ts_test_trimmed)[1, c("RMSE", "MAPE")]
+      df_list[[length(df_list) + 1]] <- data.frame(Metode = "SES", RMSE = acc["RMSE"], MAPE = acc["MAPE"]) 
+    }
+    if("DES" %in% input$selected_methods) { 
+      pred <- subset(model_des()$mean, end = min_len)
+      acc <- accuracy(pred, ts_test_trimmed)[1, c("RMSE", "MAPE")]
+      df_list[[length(df_list) + 1]] <- data.frame(Metode = "DES (Holt's Linear)", RMSE = acc["RMSE"], MAPE = acc["MAPE"]) 
+    }
+    if("TES" %in% input$selected_methods) { 
+      pred <- subset(model_tes()$mean, end = min_len)
+      acc <- accuracy(pred, ts_test_trimmed)[1, c("RMSE", "MAPE")]
+      df_list[[length(df_list) + 1]] <- data.frame(Metode = "TES (Holt-Winters)", RMSE = acc["RMSE"], MAPE = acc["MAPE"]) 
+    }
+    if("ARIMA" %in% input$selected_methods) { 
+      pred <- subset(model_arima()$mean, end = min_len)
+      acc <- accuracy(pred, ts_test_trimmed)[1, c("RMSE", "MAPE")]
+      df_list[[length(df_list) + 1]] <- data.frame(Metode = "ARIMA / SARIMA", RMSE = acc["RMSE"], MAPE = acc["MAPE"]) 
+    }
+    
+    if(length(df_list) == 0) return(data.frame(Metode = "Tidak ada metode terpilih", RMSE = NA, MAPE = NA))
+    do.call(rbind, df_list)
+  })
+  
+  output$accuracy_table <- renderTable({ req(accuracy_summary()); accuracy_summary() }, digits = 4)
+  
+  
+  # DITAMBAHKAN PENGAMAN: Accuracy bar chart comparison renderer (ModeBar hidden, zoom disabled)
+  output$accuracy_bar_plot <- renderPlotly({
+    req(accuracy_summary())
+    df <- accuracy_summary()
+    df_valid <- df[!is.na(df$MAPE), ]
+    if (nrow(df_valid) == 0) return(NULL)
+    
+    # Plot using ggplot
+    p <- ggplot(df_valid, aes(x = reorder(Metode, -MAPE), y = MAPE, fill = Metode)) +
+      geom_col(width = 0.5, show.legend = FALSE) +
+      coord_flip() +
+      theme_minimal() +
+      labs(x = NULL, y = "MAPE (%)", title = "Perbandingan Nilai MAPE (%)") +
+      scale_fill_manual(values = c("SES" = "#ff7f0e", "DES (Holt's Linear)" = "#1f77b4", "TES (Holt-Winters)" = "#2ca02c", "ARIMA / SARIMA" = "#9467bd")) +
+      theme(
+        panel.background = element_rect(fill = "transparent", color = NA),
+        plot.background = element_rect(fill = "transparent", color = NA),
+        text = element_text(color = "#ffffff"),
+        axis.text = element_text(color = "#ffffff"),
+        plot.title = element_text(color = "#ffffff", face = "bold", size = 12),
+        panel.grid.major = element_line(color = "rgba(255, 255, 255, 0.1)"),
+        panel.grid.minor = element_blank()
+      )
+    
+    # Convert to plotly and apply static configs
+    ggplotly(p) %>% 
+      layout(
+        paper_bgcolor = "rgba(0,0,0,0)", 
+        plot_bgcolor = "rgba(0,0,0,0)",
+        xaxis = list(color = "#ffffff", fixedrange = TRUE),
+        yaxis = list(color = "#ffffff", fixedrange = TRUE)
+      ) %>%
+      config(displayModeBar = FALSE)
+  })
+  
+  
+  # Download forecast projections combined table as CSV
+  output$download_forecast <- downloadHandler(
+    filename = function() {
+      paste0("proyeksi_ramalan_", Sys.Date(), ".csv")
+    },
+    content = function(file) {
+      req(v$data, input$selected_y, input$selected_methods)
+      
+      df_data <- v$data
+      split_point <- round(nrow(df_data) * (input$train_ratio / 100))
+      test_rows <- df_data[(split_point + 1):nrow(df_data), ]
+      
+      export_df <- data.frame(
+        Tahun = test_rows$Tahun,
+        Bulan = test_rows$Bulan,
+        Aktual = test_rows[[input$selected_y]],
+        stringsAsFactors = FALSE
+      )
+      
+      if ("SES" %in% input$selected_methods && !is.null(model_ses())) {
+        export_df$Ramalan_SES <- as.numeric(model_ses()$mean)
+      }
+      if ("DES" %in% input$selected_methods && !is.null(model_des())) {
+        export_df$Ramalan_DES <- as.numeric(model_des()$mean)
+      }
+      if ("TES" %in% input$selected_methods && !is.null(model_tes())) {
+        tryCatch({
+          export_df$Ramalan_TES <- as.numeric(model_tes()$mean)
+        }, error = function(e) {
+          export_df$Ramalan_TES <- NA
+        })
+      }
+      if ("ARIMA" %in% input$selected_methods && !is.null(model_arima())) {
+        export_df$Ramalan_ARIMA <- as.numeric(model_arima()$mean)
+      }
+      
+      write.csv(export_df, file, row.names = FALSE)
+    }
+  )
+  
+  
+  # --- PLOT GRAFIK BENCHMARK VALIDASI ---
+  output$comparison_plot <- renderPlotly({
+    req(ts_train(), ts_test(), input$selected_methods, input$selected_y)
+    p <- autoplot(ts_train(), series = "Data Training (Historis Model)", size = 1)
+    p <- p + autolayer(ts_test(), series = "Data Testing (Target Validasi)", size = 1)
+    
+    warna_grafik <- c("Data Training (Historis Model)" = "black", "Data Testing (Target Validasi)" = "orange")
+    if("SES" %in% input$selected_methods) { p <- p + autolayer(model_ses()$mean, series = "Ramalan SES", size = 1); warna_grafik <- c(warna_grafik, "Ramalan SES" = "red") }
+    if("DES" %in% input$selected_methods) { p <- p + autolayer(model_des()$mean, series = "Ramalan DES", size = 1); warna_grafik <- c(warna_grafik, "Ramalan DES" = "blue") }
+    if("TES" %in% input$selected_methods) { p <- p + autolayer(model_tes()$mean, series = "Ramalan TES", size = 1); warna_grafik <- c(warna_grafik, "Ramalan TES" = "green") }
+    if("ARIMA" %in% input$selected_methods) { p <- p + autolayer(model_arima()$mean, series = "Ramalan ARIMA/SARIMA", size = 1); warna_grafik <- c(warna_grafik, "Ramalan ARIMA/SARIMA" = "purple") }
+    
+    p_gg <- p + theme_minimal() + 
+      labs(title = paste("Uji Validasi Model pada Kolom/Negara:", input$selected_y), x = "Tahun", y = "Jumlah Kunjungan", color = "Komponen") + 
+      scale_color_manual(values = warna_grafik)
+    
+    # DITAMBAHKAN PENGAMAN: Disable zoom/pan and hide modebar
+    ggplotly(p_gg) %>% 
+      layout(
+        hovermode = "x unified",
+        xaxis = list(fixedrange = TRUE),
+        yaxis = list(fixedrange = TRUE)
+      ) %>%
+      config(displayModeBar = FALSE)
+  })
+  
+  
 }
 
 shinyApp(ui, server)
