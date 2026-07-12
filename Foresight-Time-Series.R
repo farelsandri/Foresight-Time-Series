@@ -463,16 +463,13 @@ server <- function(input, output, session) {
                       ),
                       br(),
                       fluidRow(
-                        box(title = "Preview Data yang di Input (Klik 2x pada sel untuk edit)", width = 7, status = "primary", solidHeader = TRUE, collapsible = TRUE,
-                            DTOutput("table_clean"),
-                            br(),
+                        box(title = "Preview Data yang di Input", width = 7, status = "primary", solidHeader = TRUE,
+                            DTOutput("table_clean"), br(),
                             actionButton("btn_add", "Tambah Baris Baru", icon = icon("plus"), class = "btn-success"),
                             downloadButton("download_data", "Download Data CSV", class = "btn-info"),
                             actionButton("reset_data", "Reset Data ke Awal", icon = icon("refresh"), class = "btn-danger"),
                             actionButton("btn_del", "Hapus Baris Terpilih", icon = icon("trash"), class = "btn-danger")),
-                        
-                        box(title = "Simulasi Shock Analysis (Skenario Krisis/Lonjakan)", width = 5, status = "danger", solidHeader = TRUE, collapsible = TRUE,
-                            p("Simulasikan dampak kejadian luar biasa pada data historis terakhir."),
+                        box(title = "Simulasi Shock Analysis", width = 5, status = "danger", solidHeader = TRUE,
                             numericInput("shock_val", "Besaran Shock:", value = -15000),
                             uiOutput("shock_context"),
                             numericInput("shock_duration", "Durasi Efek Shock (Bulan):", value = 3, min = 1),
@@ -485,6 +482,65 @@ server <- function(input, output, session) {
                                          choices = c("Data Terkini (d=0)" = 0, "Differencing 1 (d=1)" = 1, "Differencing 2 (d=2)" = 2), inline = TRUE),
                             withSpinner(plotOutput("preview_diff_plot"), type = 8, color = "#3c8dbc"),
                             uiOutput("adf_preview_test"))
+                      )),
+             tabPanel("Dekomposisi Runtun Waktu",
+                      fluidRow(
+                        box(title = "Pembedahan Komponen (Trend, Musiman, & Acak)", width = 12, status = "primary", solidHeader = TRUE,
+                            withSpinner(plotOutput("decomp_plot"), type = 8, color = "#3c8dbc"))
+                      )),
+             tabPanel("Komparasi Akurasi (Train vs Test Split)",
+                      tags$div(style = "padding: 15px 15px 5px 15px;",
+                               fluidRow(
+                                 uiOutput("kpi_cards")
+                               )
+                      ),
+                      br(),
+                      fluidRow(
+                        box(title = "Tabel Akurasi Komparatif & Perbandingan Visual (Diuji pada Data Testing)", width = 12, status = "success", solidHeader = TRUE,
+                            fluidRow(
+                              column(width = 5,
+                                     tableOutput("accuracy_table"), br(),
+                                     downloadButton("download_forecast", "Download Angka Hasil Ramalan (CSV)", class = "btn-primary")
+                              ),
+                              column(width = 7,
+                                     withSpinner(plotlyOutput("accuracy_bar_plot", height = "280px"), type = 8, color = "#3c8dbc")
+                              )
+                            ))
+                      ),
+                      fluidRow(
+                        box(title = "Rekomendasi & Kesimpulan Metode Terbaik", width = 12, status = "success", solidHeader = TRUE,
+                            htmlOutput("kesimpulan_global"))
+                      ),
+                      fluidRow(
+                        box(title = "Grafik Validasi Model (Data Historis vs Hasil Ramalan vs Data Testing)", width = 12, status = "info", solidHeader = TRUE,
+                            withSpinner(plotlyOutput("comparison_plot", height = "500px"), type = 8, color = "#3c8dbc"))
+                      ),
+                      fluidRow(
+                        box(title = "Interpretasi Kelayakan Akademik Setiap Metode", width = 12, status = "info", solidHeader = TRUE,
+                            htmlOutput("kesimpulan_individual"))
+                      ),
+                      fluidRow(
+                        box(title = "Kriteria Informasi Seleksi Model (AIC / BIC untuk Akademik)", width = 12, status = "primary", solidHeader = TRUE,
+                            tableOutput("model_info_table"))
+                      )
+             ),
+             tabPanel("Diagnostik Sisaan (Residuals)",
+                      fluidRow(
+                        box(title = "Pilih Model untuk Diagnostik", width = 12, status = "warning", solidHeader = TRUE,
+                            selectInput("diag_model_choice", "Pilih Model yang Ingin Dianalisis Sisaannya:",
+                                        choices = c("SES" = "SES", "DES (Holt's)" = "DES", "TES (Holt-Winters)" = "TES", "ARIMA / SARIMA" = "ARIMA"))
+                        )
+                      ),
+                      fluidRow(
+                        box(title = "Grafik Autokorelasi Sisaan (ACF & PACF)", width = 12, status = "primary", solidHeader = TRUE,
+                            fluidRow(
+                              column(6, withSpinner(plotOutput("acf_plot"), type = 8, color = "#3c8dbc")),
+                              column(6, withSpinner(plotOutput("pacf_plot"), type = 8, color = "#3c8dbc"))
+                            ))
+                      ),
+                      fluidRow(
+                        box(title = "Uji Formal Asumsi Independensi (Ljung-Box Test)", width = 12, status = "info", solidHeader = TRUE,
+                            uiOutput("ljung_box_result"))
                       ))
       )
     }
@@ -1005,7 +1061,525 @@ server <- function(input, output, session) {
   })
   
   
+  # Logika Render Visualisasi Dekomposisi Data
+  output$decomp_plot <- renderPlot({
+    req(ts_clean_final())
+    if(frequency(ts_clean_final()) <= 1) { stop("Dekomposisi membutuhkan frekuensi data musiman (Frekuensi > 1).") }
+    decomp <- stl(ts_clean_final(), s.window = "periodic")
+    autoplot(decomp) + theme_minimal() + labs(title = paste("Hasil Dekomposisi STL Variabel:", input$selected_y))
+  })
+  
+  
+  # --- PROSES MODELING ---
+  h_test <- reactive({ req(ts_test()); length(ts_test()) })
+  
+  model_ses   <- reactive({ req(ts_train()); ses(ts_train(), h = h_test()) })
+  model_des   <- reactive({ req(ts_train()); holt(ts_train(), h = h_test()) })
+  model_tes   <- reactive({ 
+    req(ts_train()) 
+    tryCatch({ forecast(ets(ts_train(), model = "AAA"), h = h_test()) }, 
+             error = function(e) { tryCatch({ forecast(ets(ts_train()), h = h_test()) }, 
+                                            error = function(err) { forecast(ses(ts_train()), h = h_test()) }) }) 
+  })
+  model_arima <- reactive({ 
+    req(ts_train())
+    if (input$custom_arima) {
+      tryCatch({
+        fit <- Arima(ts_train(), order = c(input$arima_p, input$arima_d, input$arima_q))
+        forecast(fit, h = h_test())
+      }, error = function(e) {
+        showNotification("Parameter ARIMA manual tidak valid untuk data ini. Menggunakan Auto ARIMA.", type = "warning")
+        tryCatch({ forecast(auto.arima(ts_train(), seasonal = TRUE), h = h_test()) }, 
+                 error = function(err) { forecast(auto.arima(ts_train(), seasonal = FALSE), h = h_test()) })
+      })
+    } else {
+      tryCatch({ forecast(auto.arima(ts_train(), seasonal = TRUE), h = h_test()) }, 
+               error = function(e) { forecast(auto.arima(ts_train(), seasonal = FALSE), h = h_test()) }) 
+    }
+  })
+  
+  
+  # --- MATRIKS EVALUASI AKURASI DENGAN PROTEKSI PANJANG VEKTOR ---
+  accuracy_summary <- reactive({
+    req(model_ses(), model_des(), model_tes(), model_arima(), ts_test(), input$selected_methods)
+    
+    min_len <- min(length(ts_test()), length(model_ses()$mean))
+    ts_test_trimmed <- subset(ts_test(), end = min_len)
+    df_list <- list()
+    
+    if("SES" %in% input$selected_methods) { 
+      pred <- subset(model_ses()$mean, end = min_len)
+      acc <- accuracy(pred, ts_test_trimmed)[1, c("RMSE", "MAPE")]
+      df_list[[length(df_list) + 1]] <- data.frame(Metode = "SES", RMSE = acc["RMSE"], MAPE = acc["MAPE"]) 
+    }
+    if("DES" %in% input$selected_methods) { 
+      pred <- subset(model_des()$mean, end = min_len)
+      acc <- accuracy(pred, ts_test_trimmed)[1, c("RMSE", "MAPE")]
+      df_list[[length(df_list) + 1]] <- data.frame(Metode = "DES (Holt's Linear)", RMSE = acc["RMSE"], MAPE = acc["MAPE"]) 
+    }
+    if("TES" %in% input$selected_methods) { 
+      pred <- subset(model_tes()$mean, end = min_len)
+      acc <- accuracy(pred, ts_test_trimmed)[1, c("RMSE", "MAPE")]
+      df_list[[length(df_list) + 1]] <- data.frame(Metode = "TES (Holt-Winters)", RMSE = acc["RMSE"], MAPE = acc["MAPE"]) 
+    }
+    if("ARIMA" %in% input$selected_methods) { 
+      pred <- subset(model_arima()$mean, end = min_len)
+      acc <- accuracy(pred, ts_test_trimmed)[1, c("RMSE", "MAPE")]
+      df_list[[length(df_list) + 1]] <- data.frame(Metode = "ARIMA / SARIMA", RMSE = acc["RMSE"], MAPE = acc["MAPE"]) 
+    }
+    
+    if(length(df_list) == 0) return(data.frame(Metode = "Tidak ada metode terpilih", RMSE = NA, MAPE = NA))
+    do.call(rbind, df_list)
+  })
+  
+  output$accuracy_table <- renderTable({ req(accuracy_summary()); accuracy_summary() }, digits = 4)
+  
+  
+  # DITAMBAHKAN PENGAMAN: Accuracy bar chart comparison renderer (ModeBar hidden, zoom disabled)
+  output$accuracy_bar_plot <- renderPlotly({
+    req(accuracy_summary())
+    df <- accuracy_summary()
+    df_valid <- df[!is.na(df$MAPE), ]
+    if (nrow(df_valid) == 0) return(NULL)
+    
+    # Plot using ggplot
+    p <- ggplot(df_valid, aes(x = reorder(Metode, -MAPE), y = MAPE, fill = Metode)) +
+      geom_col(width = 0.5, show.legend = FALSE) +
+      coord_flip() +
+      theme_minimal() +
+      labs(x = NULL, y = "MAPE (%)", title = "Perbandingan Nilai MAPE (%)") +
+      scale_fill_manual(values = c("SES" = "#ff7f0e", "DES (Holt's Linear)" = "#1f77b4", "TES (Holt-Winters)" = "#2ca02c", "ARIMA / SARIMA" = "#9467bd")) +
+      theme(
+        panel.background = element_rect(fill = "transparent", color = NA),
+        plot.background = element_rect(fill = "transparent", color = NA),
+        text = element_text(color = "#ffffff"),
+        axis.text = element_text(color = "#ffffff"),
+        plot.title = element_text(color = "#ffffff", face = "bold", size = 12),
+        panel.grid.major = element_line(color = "rgba(255, 255, 255, 0.1)"),
+        panel.grid.minor = element_blank()
+      )
+    
+    # Convert to plotly and apply static configs
+    ggplotly(p) %>% 
+      layout(
+        paper_bgcolor = "rgba(0,0,0,0)", 
+        plot_bgcolor = "rgba(0,0,0,0)",
+        xaxis = list(color = "#ffffff", fixedrange = TRUE),
+        yaxis = list(color = "#ffffff", fixedrange = TRUE)
+      ) %>%
+      config(displayModeBar = FALSE)
+  })
+  
+  
+  # DITAMBAHKAN PENGAMAN: Model information criteria table (AIC/BIC selection)
+  output$model_info_table <- renderTable({
+    req(model_ses(), model_des(), model_tes(), model_arima(), input$selected_methods)
+    
+    df_list <- list()
+    
+    if("SES" %in% input$selected_methods && !is.null(model_ses()$model)) {
+      m <- model_ses()$model
+      df_list[[length(df_list) + 1]] <- data.frame(
+        Metode = "SES",
+        Struktur = paste0("ETS(", m$components[1], ",", m$components[2], ",", m$components[3], ")"),
+        AIC = m$aic,
+        BIC = m$bic,
+        LogLik = m$loglik
+      )
+    }
+    if("DES" %in% input$selected_methods && !is.null(model_des()$model)) {
+      m <- model_des()$model
+      df_list[[length(df_list) + 1]] <- data.frame(
+        Metode = "DES (Holt's Linear)",
+        Struktur = paste0("ETS(", m$components[1], ",", m$components[2], ",", m$components[3], ")"),
+        AIC = m$aic,
+        BIC = m$bic,
+        LogLik = m$loglik
+      )
+    }
+    if("TES" %in% input$selected_methods && !is.null(model_tes()$model)) {
+      m <- model_tes()$model
+      df_list[[length(df_list) + 1]] <- data.frame(
+        Metode = "TES (Holt-Winters)",
+        Struktur = paste0("ETS(", m$components[1], ",", m$components[2], ",", m$components[3], ")"),
+        AIC = m$aic,
+        BIC = m$bic,
+        LogLik = m$loglik
+      )
+    }
+    if("ARIMA" %in% input$selected_methods && !is.null(model_arima()$model)) {
+      m <- model_arima()$model
+      struct_str <- capture.output(print(m))[1]
+      struct_str <- gsub("Series: .*", "", struct_str)
+      struct_str <- trimws(struct_str)
+      if (is.null(struct_str) || struct_str == "") struct_str <- "ARIMA Model"
+      
+      df_list[[length(df_list) + 1]] <- data.frame(
+        Metode = "ARIMA / SARIMA",
+        Struktur = struct_str,
+        AIC = m$aic,
+        BIC = m$bic,
+        LogLik = m$loglik
+      )
+    }
+    
+    if(length(df_list) == 0) return(NULL)
+    do.call(rbind, df_list)
+  }, digits = 4)
+  
+  
+  # Download forecast projections combined table as CSV
+  output$download_forecast <- downloadHandler(
+    filename = function() {
+      paste0("proyeksi_ramalan_", Sys.Date(), ".csv")
+    },
+    content = function(file) {
+      req(v$data, input$selected_y, input$selected_methods)
+      
+      df_data <- v$data
+      split_point <- round(nrow(df_data) * (input$train_ratio / 100))
+      test_rows <- df_data[(split_point + 1):nrow(df_data), ]
+      
+      export_df <- data.frame(
+        Tahun = test_rows$Tahun,
+        Bulan = test_rows$Bulan,
+        Aktual = test_rows[[input$selected_y]],
+        stringsAsFactors = FALSE
+      )
+      
+      if ("SES" %in% input$selected_methods && !is.null(model_ses())) {
+        export_df$Ramalan_SES <- as.numeric(model_ses()$mean)
+      }
+      if ("DES" %in% input$selected_methods && !is.null(model_des())) {
+        export_df$Ramalan_DES <- as.numeric(model_des()$mean)
+      }
+      if ("TES" %in% input$selected_methods && !is.null(model_tes())) {
+        tryCatch({
+          export_df$Ramalan_TES <- as.numeric(model_tes()$mean)
+        }, error = function(e) {
+          export_df$Ramalan_TES <- NA
+        })
+      }
+      if ("ARIMA" %in% input$selected_methods && !is.null(model_arima())) {
+        export_df$Ramalan_ARIMA <- as.numeric(model_arima()$mean)
+      }
+      
+      write.csv(export_df, file, row.names = FALSE)
+    }
+  )
+  
+  
+  # --- KESIMPULAN INDIVIDUAL ---
+  output$kesimpulan_individual <- renderUI({
+    req(input$selected_methods, model_ses(), model_des(), model_tes(), model_arima(), accuracy_summary())
+    df <- accuracy_summary(); df_valid <- df[!is.na(df$MAPE), ]
+    best_name <- ""; if (nrow(df_valid) > 0) best_name = df_valid$Metode[which.min(df_valid$MAPE)]
+    
+    html_text <- "<div class='list-group' style='margin-bottom: 0;'>"
+    
+    if("SES" %in% input$selected_methods) {
+      mape <- round(accuracy(model_ses(), ts_test())[2, "MAPE"], 2)
+      is_best <- grepl("SES", best_name)
+      status <- if(is_best) "<span class='label label-success'><i class='fa fa-check-circle'></i> Sangat Cocok</span>" else "<span class='label label-danger'>Kurang Cocok</span>"
+      mape_badge <- paste0("<span class='badge bg-blue'>", mape, "%</span>")
+      
+      html_text <- paste0(
+        html_text,
+        "<div class='list-group-item' style='border: none; padding: 12px 15px; margin-bottom: 8px; border-radius: 8px; background-color: #f8f9fa;'>",
+        "  <div style='display: flex; justify-content: space-between; align-items: center;'>",
+        "    <span><b>SES (Simple Exponential Smoothing):</b> Nilai MAPE Validasi = ", mape_badge, " &nbsp; ", status, "</span>",
+        "  </div>",
+        "  <small style='color: #666; display: block; margin-top: 4px;'>Model SES berasumsi data tidak memiliki tren maupun pola musiman.</small>",
+        "</div>"
+      )
+    }
+    
+    if("DES" %in% input$selected_methods) {
+      mape <- round(accuracy(model_des(), ts_test())[2, "MAPE"], 2)
+      is_best <- grepl("DES", best_name)
+      status <- if(is_best) "<span class='label label-success'><i class='fa fa-check-circle'></i> Sangat Cocok</span>" else "<span class='label label-danger'>Kurang Cocok</span>"
+      mape_badge <- paste0("<span class='badge bg-blue'>", mape, "%</span>")
+      
+      html_text <- paste0(
+        html_text,
+        "<div class='list-group-item' style='border: none; padding: 12px 15px; margin-bottom: 8px; border-radius: 8px; background-color: #f8f9fa;'>",
+        "  <div style='display: flex; justify-content: space-between; align-items: center;'>",
+        "    <span><b>DES (Holt's Linear Exponential Smoothing):</b> Nilai MAPE Validasi = ", mape_badge, " &nbsp; ", status, "</span>",
+        "  </div>",
+        "  <small style='color: #666; display: block; margin-top: 4px;'>Model DES menangkap adanya pola tren linier tetapi mengabaikan efek musiman.</small>",
+        "</div>"
+      )
+    }
+    
+    if("TES" %in% input$selected_methods) {
+      mape <- round(accuracy(model_tes(), ts_test())[2, "MAPE"], 2)
+      is_best <- grepl("TES", best_name)
+      status <- if(is_best) "<span class='label label-success'><i class='fa fa-check-circle'></i> Sangat Cocok</span>" else "<span class='label label-danger'>Kurang Cocok</span>"
+      mape_badge <- paste0("<span class='badge bg-blue'>", mape, "%</span>")
+      
+      html_text <- paste0(
+        html_text,
+        "<div class='list-group-item' style='border: none; padding: 12px 15px; margin-bottom: 8px; border-radius: 8px; background-color: #f8f9fa;'>",
+        "  <div style='display: flex; justify-content: space-between; align-items: center;'>",
+        "    <span><b>TES (Holt-Winters Seasonal Smoothing):</b> Nilai MAPE Validasi = ", mape_badge, " &nbsp; ", status, "</span>",
+        "  </div>",
+        "  <small style='color: #666; display: block; margin-top: 4px;'>Model TES ideal untuk data yang mengandung tren naik/turun sekaligus variasi musiman tahunan.</small>",
+        "</div>"
+      )
+    }
+    
+    if("ARIMA" %in% input$selected_methods) {
+      mape <- round(accuracy(model_arima(), ts_test())[2, "MAPE"], 2)
+      is_best <- grepl("ARIMA", best_name)
+      status <- if(is_best) "<span class='label label-success'><i class='fa fa-check-circle'></i> Sangat Cocok</span>" else "<span class='label label-danger'>Kurang Cocok</span>"
+      mape_badge <- paste0("<span class='badge bg-blue'>", mape, "%</span>")
+      
+      html_text <- paste0(
+        html_text,
+        "<div class='list-group-item' style='border: none; padding: 12px 15px; margin-bottom: 8px; border-radius: 8px; background-color: #f8f9fa;'>",
+        "  <div style='display: flex; justify-content: space-between; align-items: center;'>",
+        "    <span><b>ARIMA / SARIMA:</b> Nilai MAPE Validasi = ", mape_badge, " &nbsp; ", status, "</span>",
+        "  </div>",
+        "  <small style='color: #666; display: block; margin-top: 4px;'>Model ARIMA/SARIMA membaca struktur autokorelasi data secara statistik untuk peramalan jangka panjang.</small>",
+        "</div>"
+      )
+    }
+    
+    HTML(paste0(html_text, "</div>"))
+  })
+  
+  
+  # --- KESIMPULAN GLOBAL MULTI-KRITERIA ---
+  output$kesimpulan_global <- renderUI({
+    req(accuracy_summary(), input$selected_y)
+    df <- accuracy_summary()
+    df_valid <- df[!is.na(df$MAPE), ]
+    
+    if(nrow(df_valid) == 0) return(HTML("<p>Pilih metode di sidebar menu.</p>"))
+    
+    idx_mape <- which.min(df_valid$MAPE); best_mape_name <- df_valid$Metode[idx_mape]; best_mape_val <- df_valid$MAPE[idx_mape]
+    idx_rmse <- which.min(df_valid$RMSE); best_rmse_name <- df_valid$Metode[idx_rmse]; best_rmse_val <- df_valid$RMSE[idx_rmse]
+    
+    kesimpulan_sintesis <- ""
+    if (best_mape_name == best_rmse_name) {
+      kesimpulan_sintesis <- paste0(
+        "Sistem mendeteksi adanya <b>konsensus mutlak</b> di mana metode <b>", best_mape_name, 
+        "</b> unggul secara konsisten baik pada metrik persentase galat (MAPE = ", round(best_mape_val, 2), 
+        "%) maupun skala galat riil (RMSE = ", round(best_rmse_val, 2), ")."
+      )
+    } else {
+      kesimpulan_sintesis <- paste0(
+        "Terjadi <i>trade-off</i> komputasi: Metode <b>", best_mape_name, 
+        "</b> terbaik dalam meminimalkan persentase rata-rata (MAPE = ", round(best_mape_val, 2), 
+        "%), namun metode <b>", best_rmse_name, 
+        "</b> lebih baik dalam meredam galat berskala besar (RMSE = ", round(best_rmse_val, 2), ")."
+      )
+    }
+    
+    HTML(paste0(
+      "<h4><b>Rekomendasi Keputusan Akhir untuk [", input$selected_y, "] (Multi-Kriteria):</b></h4>",
+      "<div class='callout callout-success' style='border-left-color: #2ca02c; background-color: #f0fdf4; border-left-width: 5px; padding: 15px; border-radius: 4px; margin-bottom: 15px;'>",
+      "  <p style='margin: 0;'>", kesimpulan_sintesis, "</p>",
+      "</div>",
+      "<p><b>Cara Validasi Visual pada Grafik di Bawah:</b><br>",
+      "1. Perhatikan <b>Garis Proyeksi Model Terbaik</b>. Bandingkan seberapa presisi garis tersebut mengikuti pergerakan naik-turun <b>Garis Oranye (Data Testing)</b>.<br>",
+      "2. Model yang baik secara visual harus mampu meniru pola gelombang musiman (amplitudo) data tanpa mengalami perataan (datar) yang ekstrem.</p>"
+    ))
+  })
+  
+  
+  # --- PLOT GRAFIK BENCHMARK VALIDASI ---
+  output$comparison_plot <- renderPlotly({
+    req(ts_train(), ts_test(), input$selected_methods, input$selected_y)
+    p <- autoplot(ts_train(), series = "Data Training (Historis Model)", size = 1)
+    p <- p + autolayer(ts_test(), series = "Data Testing (Target Validasi)", size = 1)
+    
+    warna_grafik <- c("Data Training (Historis Model)" = "black", "Data Testing (Target Validasi)" = "orange")
+    if("SES" %in% input$selected_methods) { p <- p + autolayer(model_ses()$mean, series = "Ramalan SES", size = 1); warna_grafik <- c(warna_grafik, "Ramalan SES" = "red") }
+    if("DES" %in% input$selected_methods) { p <- p + autolayer(model_des()$mean, series = "Ramalan DES", size = 1); warna_grafik <- c(warna_grafik, "Ramalan DES" = "blue") }
+    if("TES" %in% input$selected_methods) { p <- p + autolayer(model_tes()$mean, series = "Ramalan TES", size = 1); warna_grafik <- c(warna_grafik, "Ramalan TES" = "green") }
+    if("ARIMA" %in% input$selected_methods) { p <- p + autolayer(model_arima()$mean, series = "Ramalan ARIMA/SARIMA", size = 1); warna_grafik <- c(warna_grafik, "Ramalan ARIMA/SARIMA" = "purple") }
+    
+    p_gg <- p + theme_minimal() + 
+      labs(title = paste("Uji Validasi Model pada Kolom/Negara:", input$selected_y), x = "Tahun", y = "Jumlah Kunjungan", color = "Komponen") + 
+      scale_color_manual(values = warna_grafik)
+    
+    # DITAMBAHKAN PENGAMAN: Disable zoom/pan and hide modebar
+    ggplotly(p_gg) %>% 
+      layout(
+        hovermode = "x unified",
+        xaxis = list(fixedrange = TRUE),
+        yaxis = list(fixedrange = TRUE)
+      ) %>%
+      config(displayModeBar = FALSE)
+  })
+  
+  
+  # DITAMBAHKAN PENGAMAN: KPI cards renderer
+  output$kpi_cards <- renderUI({
+    req(accuracy_summary(), input$selected_methods)
+    df <- accuracy_summary()
+    df_valid <- df[!is.na(df$MAPE), ]
+    if (nrow(df_valid) == 0) return(NULL)
+    
+    best_idx <- which.min(df_valid$MAPE)
+    best_metode <- df_valid$Metode[best_idx]
+    
+    num_cards <- nrow(df_valid)
+    col_width <- 12 %/% num_cards
+    if (col_width < 3) col_width <- 3
+    
+    cards <- lapply(1:nrow(df_valid), function(i) {
+      metode_name <- df_valid$Metode[i]
+      mape_val <- df_valid$MAPE[i]
+      rmse_val <- df_valid$RMSE[i]
+      
+      is_best <- (i == best_idx)
+      color_choice <- if (is_best) "green" else "teal"
+      icon_choice <- if (is_best) icon("trophy") else icon("chart-bar")
+      
+      title_box <- metode_name
+      if (is_best) {
+        title_box <- paste0("🏆 ", title_box)
+      }
+      
+      column(width = col_width,
+             valueBox(
+               value = paste0(round(mape_val, 2), "%"),
+               subtitle = tags$div(
+                 tags$strong(title_box),
+                 tags$br(),
+                 paste0("RMSE: ", format(round(rmse_val, 2), big.mark = ","))
+               ),
+               icon = icon_choice,
+               color = color_choice,
+               width = NULL
+             )
+      )
+    })
+    
+    fluidRow(cards)
+  })
+  
+  
+  # DITAMBAHKAN PENGAMAN: Residual plots and Ljung-Box test
+  output$acf_plot <- renderPlot({
+    req(input$diag_model_choice)
+    model_choice <- input$diag_model_choice
+    res <- NULL
+    
+    if (model_choice == "SES") {
+      req(model_ses())
+      res <- model_ses()$residuals
+    } else if (model_choice == "DES") {
+      req(model_des())
+      res <- model_des()$residuals
+    } else if (model_choice == "TES") {
+      req(model_tes())
+      res <- model_tes()$residuals
+    } else if (model_choice == "ARIMA") {
+      req(model_arima())
+      res <- model_arima()$residuals
+    }
+    
+    req(res)
+    ggAcf(res) + theme_minimal() + labs(title = paste("ACF Sisaan Model", model_choice))
+  })
+  
+  output$pacf_plot <- renderPlot({
+    req(input$diag_model_choice)
+    model_choice <- input$diag_model_choice
+    res <- NULL
+    
+    if (model_choice == "SES") {
+      req(model_ses())
+      res <- model_ses()$residuals
+    } else if (model_choice == "DES") {
+      req(model_des())
+      res <- model_des()$residuals
+    } else if (model_choice == "TES") {
+      req(model_tes())
+      res <- model_tes()$residuals
+    } else if (model_choice == "ARIMA") {
+      req(model_arima())
+      res <- model_arima()$residuals
+    }
+    
+    req(res)
+    ggPacf(res) + theme_minimal() + labs(title = paste("PACF Sisaan Model", model_choice))
+  })
+  
+  output$ljung_box_result <- renderUI({
+    req(input$diag_model_choice)
+    model_choice <- input$diag_model_choice
+    res <- NULL
+    
+    if (model_choice == "SES") {
+      req(model_ses())
+      res <- model_ses()$residuals
+    } else if (model_choice == "DES") {
+      req(model_des())
+      res <- model_des()$residuals
+    } else if (model_choice == "TES") {
+      req(model_tes())
+      res <- model_tes()$residuals
+    } else if (model_choice == "ARIMA") {
+      req(model_arima())
+      res <- model_arima()$residuals
+    }
+    
+    if (is.null(res)) {
+      return(HTML("<div style='color: #d39e00; font-weight: bold;'>Sisaan model tidak tersedia.</div>"))
+    }
+    
+    res <- na.omit(res)
+    if (length(res) < 5) {
+      return(HTML("<div style='color: #d39e00; font-weight: bold;'>Data sisaan terlalu sedikit untuk uji Ljung-Box.</div>"))
+    }
+    
+    v_freq <- as.numeric(input$freq_choice)
+    lag_val <- if (v_freq > 1) 2 * v_freq else 10
+    lag_val <- min(lag_val, length(res) - 1)
+    
+    test_res <- tryCatch({
+      Box.test(res, lag = lag_val, type = "Ljung-Box")
+    }, error = function(e) {
+      NULL
+    })
+    
+    if (is.null(test_res)) {
+      return(HTML("<div style='color: #d39e00; font-weight: bold;'>Gagal menjalankan Uji Ljung-Box.</div>"))
+    }
+    
+    pval <- test_res$p.value
+    stat_val <- test_res$statistic
+    
+    if (pval >= 0.05) {
+      status_html <- "<span style='color: #137333; font-weight: bold; font-size: 16px;'>✅ Sisaan Bersifat Independen (White Noise)</span>"
+      bg_color <- "#e6f4ea"
+      border_color <- "#137333"
+      conclusion_text <- "Nilai p-value &ge; 0.05 menunjukkan bahwa sisaan model <b>bersifat independen</b> (tidak memiliki autokorelasi yang signifikan). Model telah berhasil menangkap sebagian besar pola informasi dalam data historis, sehingga ramalan dinilai <b>sangat layak dan akurat</b>."
+    } else {
+      status_html <- "<span style='color: #c5221f; font-weight: bold; font-size: 16px;'>⚠️ Sisaan Mengandung Autokorelasi (Bukan White Noise)</span>"
+      bg_color <- "#fce8e6"
+      border_color <- "#c5221f"
+      conclusion_text <- "Nilai p-value < 0.05 menunjukkan bahwa sisaan model <b>masih memiliki autokorelasi</b> yang signifikan. Terdapat pola informasi terstruktur yang belum tertangkap sepenuhnya oleh model. Disarankan untuk mencoba metode lain (misalnya beralih ke ARIMA dengan lag/order yang disesuaikan) untuk mengoptimalkan hasil."
+    }
+    
+    HTML(paste0(
+      "<div class='alert-card' style='border: 1px solid ", border_color, "; padding: 15px; border-radius: 8px; background-color: ", bg_color, "; margin-top: 10px;'>",
+      "  <h4 style='margin-top: 0; font-weight: 600; color: #333;'>Hasil Uji Ljung-Box (Lag = ", lag_val, "):</h4>",
+      "  <table style='width: 100%; max-width: 500px; margin-bottom: 10px; border-collapse: collapse;'>",
+      "    <tr><td style='padding: 4px 0; color: #5f6368;'>Statistik Uji (Chi-Square):</td><td style='font-weight: 500;'>", round(stat_val, 4), "</td></tr>",
+      "    <tr><td style='padding: 4px 0; color: #5f6368;'>p-value:</td><td style='font-weight: 500;'>", round(pval, 4), "</td></tr>",
+      "  </table>",
+      "  <div style='font-size: 15px; margin-top: 10px;'>Kesimpulan Uji: ", status_html, "</div>",
+      "  <p style='margin-top: 10px; font-size: 13px; line-height: 1.5; color: #333;'>", conclusion_text, "</p>",
+      "</div>"
+    ))
+  })
+  
+  
 }
+
 shinyApp(ui, server)
-
-
