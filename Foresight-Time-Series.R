@@ -39,9 +39,9 @@ ui <- dashboardPage(
     conditionalPanel(
       condition = "input.custom_arima == true",
       fluidRow(style = "margin: 0px 5px;",
-               column(4, style = "padding: 2px;", numericInput("arima_p", "p", value = 1, min = 0, max = 5, step = 1)),
-               column(4, style = "padding: 2px;", numericInput("arima_d", "d", value = 1, min = 0, max = 2, step = 1)),
-               column(4, style = "padding: 2px;", numericInput("arima_q", "q", value = 1, min = 0, max = 5, step = 1))
+        column(4, style = "padding: 2px;", numericInput("arima_p", "p", value = 1, min = 0, max = 5, step = 1)),
+        column(4, style = "padding: 2px;", numericInput("arima_d", "d", value = 1, min = 0, max = 2, step = 1)),
+        column(4, style = "padding: 2px;", numericInput("arima_q", "q", value = 1, min = 0, max = 5, step = 1))
       )
     ),
     hr(),
@@ -446,9 +446,9 @@ server <- function(input, output, session) {
                 br(),
                 h4("💡 Tips Penting:", style = "font-weight: 700; margin-top: 10px; color: #ffffff !important;"),
                 tags$ul(style = "color: #ffffff !important;",
-                        tags$li("Frekuensi data bawaan diset ke Bulanan (12). Anda dapat menggantinya ke Mingguan atau Tahunan di sidebar kiri sesuai jenis data Anda."),
-                        tags$li("Aktifkan 'Bersihkan Outlier Otomatis' jika data Anda memiliki lonjakan ekstrem yang tidak wajar."),
-                        tags$li("Klik tombol 'Panduan Penggunaan' di sidebar kiri kapan saja jika Anda membutuhkan penjelasan lebih detail.")
+                  tags$li("Frekuensi data bawaan diset ke Bulanan (12). Anda dapat menggantinya ke Mingguan atau Tahunan di sidebar kiri sesuai jenis data Anda."),
+                  tags$li("Aktifkan 'Bersihkan Outlier Otomatis' jika data Anda memiliki lonjakan ekstrem yang tidak wajar."),
+                  tags$li("Klik tombol 'Panduan Penggunaan' di sidebar kiri kapan saja jika Anda membutuhkan penjelasan lebih detail.")
                 )
             )
         )
@@ -524,6 +524,19 @@ server <- function(input, output, session) {
                             tableOutput("model_info_table"))
                       )
              ),
+             tabPanel("Proyeksi Masa Depan",
+                      fluidRow(
+                        box(title = "Proyeksi Horizon ke Depan (Menggunakan Seluruh Data)", width = 12, status = "primary", solidHeader = TRUE,
+                            withSpinner(plotlyOutput("future_plot", height = "500px"), type = 8, color = "#3c8dbc"),
+                            p("Grafik di atas memproyeksikan data ke depan menggunakan seluruh baris data historis yang tersedia."),
+                            p("Pita transparan menunjukkan interval kepercayaan (80% dan 95%) untuk model terbaik."))
+                      ),
+                      fluidRow(
+                        box(title = "Tabel Angka Hasil Proyeksi Masa Depan", width = 12, status = "success", solidHeader = TRUE,
+                            DTOutput("future_table"), br(),
+                            downloadButton("download_future_csv", "Download Tabel Proyeksi (CSV)", class = "btn-success"))
+                      )
+             ),
              tabPanel("Diagnostik Sisaan (Residuals)",
                       fluidRow(
                         box(title = "Pilih Model untuk Diagnostik", width = 12, status = "warning", solidHeader = TRUE,
@@ -545,9 +558,9 @@ server <- function(input, output, session) {
       )
     }
   })
-  
+
   v <- reactiveValues(data = NULL, original_backup = NULL, raw_data = NULL)
-  
+
   # Tour Guide Modal Dialog
   observeEvent(input$btn_guide, {
     showModal(modalDialog(
@@ -586,7 +599,7 @@ server <- function(input, output, session) {
     ))
   })
   
-  
+
   # Pipeline Parsing Universal (Otomatis Merapikan Header & Nama Negara ke Kolom Atas)
   observeEvent(input$file, {
     req(input$file) # DITAMBAHKAN PENGAMAN: Pastikan file tidak NULL
@@ -773,7 +786,7 @@ server <- function(input, output, session) {
     })
   })
   
-  
+
   # Dropdown Pilihan Variabel secara Dinamis di Sidebar Menu
   output$select_y_variable <- renderUI({
     req(v$data)
@@ -781,7 +794,7 @@ server <- function(input, output, session) {
     selectInput("selected_y", "Pilih Kelompok / Variabel (Y):", choices = kolom_tersedia)
   })
   
-  
+
   # Value Box: Total Baris Data
   output$total_rows_box <- renderValueBox({
     if (is.null(v$data)) {
@@ -847,7 +860,7 @@ server <- function(input, output, session) {
     }
   })
   
-  
+
   # Download clean data as CSV
   output$download_data <- downloadHandler(
     filename = function() {
@@ -859,7 +872,7 @@ server <- function(input, output, session) {
     }
   )
   
-  
+
   # Reset data to original uploaded backup
   observeEvent(input$reset_data, {
     req(v$raw_data)
@@ -867,7 +880,7 @@ server <- function(input, output, session) {
     showNotification("Data berhasil direset ke kondisi awal unggahan.", type = "warning")
   })
   
-  
+
   # Dynamic percentage text context for Shock Analysis
   output$shock_context <- renderUI({
     req(v$data, input$selected_y, input$shock_val)
@@ -891,14 +904,14 @@ server <- function(input, output, session) {
     ))
   })
   
-  
+
   # Event Handling Edit Sel Tabel Manual
   observeEvent(input$table_clean_cell_edit, {
     info <- input$table_clean_cell_edit
     v$data[info$row, info$col] <- info$value
   })
   
-  
+
   # Event Handling Tambah Baris Baru
   observeEvent(input$btn_add, {
     req(v$data)
@@ -919,7 +932,7 @@ server <- function(input, output, session) {
     v$data <- rbind(df_curr, baris_baru)
   })
   
-  
+
   # Event Handling Hapus Baris
   observeEvent(input$btn_del, {
     req(v$data)
@@ -927,7 +940,7 @@ server <- function(input, output, session) {
     if (length(sel) > 0) v$data <- v$data[-sel, ]
   })
   
-  
+
   # Logika Shock Analysis
   observeEvent(input$btn_shock, {
     req(v$data, input$selected_y)
@@ -948,7 +961,7 @@ server <- function(input, output, session) {
     showNotification("Data berhasil dikembalikan ke format original.", type = "message")
   })
   
-  
+
   # Konversi Data ke Objek Time Series Penuh
   ts_full <- reactive({
     req(v$data, input$selected_y)
@@ -987,7 +1000,7 @@ server <- function(input, output, session) {
     return(res)
   })
   
-  
+
   # Render DT Table Editor (DENGAN HEADER RESMI WARNA BIRU YANG BERSIH DI PALING ATAS)
   output$table_clean <- renderDT({
     req(v$data)
@@ -1007,7 +1020,7 @@ server <- function(input, output, session) {
               ))
   })
   
-  
+
   # Tab Preview: Uji Stasioneritas
   output$preview_diff_plot <- renderPlot({
     req(ts_clean_final())
@@ -1060,7 +1073,7 @@ server <- function(input, output, session) {
     ))
   })
   
-  
+
   # Logika Render Visualisasi Dekomposisi Data
   output$decomp_plot <- renderPlot({
     req(ts_clean_final())
@@ -1069,7 +1082,7 @@ server <- function(input, output, session) {
     autoplot(decomp) + theme_minimal() + labs(title = paste("Hasil Dekomposisi STL Variabel:", input$selected_y))
   })
   
-  
+
   # --- PROSES MODELING ---
   h_test <- reactive({ req(ts_test()); length(ts_test()) })
   
@@ -1098,7 +1111,7 @@ server <- function(input, output, session) {
     }
   })
   
-  
+
   # --- MATRIKS EVALUASI AKURASI DENGAN PROTEKSI PANJANG VEKTOR ---
   accuracy_summary <- reactive({
     req(model_ses(), model_des(), model_tes(), model_arima(), ts_test(), input$selected_methods)
@@ -1134,7 +1147,7 @@ server <- function(input, output, session) {
   
   output$accuracy_table <- renderTable({ req(accuracy_summary()); accuracy_summary() }, digits = 4)
   
-  
+
   # DITAMBAHKAN PENGAMAN: Accuracy bar chart comparison renderer (ModeBar hidden, zoom disabled)
   output$accuracy_bar_plot <- renderPlotly({
     req(accuracy_summary())
@@ -1169,8 +1182,8 @@ server <- function(input, output, session) {
       ) %>%
       config(displayModeBar = FALSE)
   })
-  
-  
+
+
   # DITAMBAHKAN PENGAMAN: Model information criteria table (AIC/BIC selection)
   output$model_info_table <- renderTable({
     req(model_ses(), model_des(), model_tes(), model_arima(), input$selected_methods)
@@ -1227,7 +1240,7 @@ server <- function(input, output, session) {
     do.call(rbind, df_list)
   }, digits = 4)
   
-  
+
   # Download forecast projections combined table as CSV
   output$download_forecast <- downloadHandler(
     filename = function() {
@@ -1268,7 +1281,7 @@ server <- function(input, output, session) {
     }
   )
   
-  
+
   # --- KESIMPULAN INDIVIDUAL ---
   output$kesimpulan_individual <- renderUI({
     req(input$selected_methods, model_ses(), model_des(), model_tes(), model_arima(), accuracy_summary())
@@ -1348,7 +1361,7 @@ server <- function(input, output, session) {
     HTML(paste0(html_text, "</div>"))
   })
   
-  
+
   # --- KESIMPULAN GLOBAL MULTI-KRITERIA ---
   output$kesimpulan_global <- renderUI({
     req(accuracy_summary(), input$selected_y)
@@ -1387,7 +1400,7 @@ server <- function(input, output, session) {
     ))
   })
   
-  
+
   # --- PLOT GRAFIK BENCHMARK VALIDASI ---
   output$comparison_plot <- renderPlotly({
     req(ts_train(), ts_test(), input$selected_methods, input$selected_y)
@@ -1414,7 +1427,7 @@ server <- function(input, output, session) {
       config(displayModeBar = FALSE)
   })
   
-  
+
   # DITAMBAHKAN PENGAMAN: KPI cards renderer
   output$kpi_cards <- renderUI({
     req(accuracy_summary(), input$selected_methods)
@@ -1461,7 +1474,279 @@ server <- function(input, output, session) {
     fluidRow(cards)
   })
   
+
+  # DITAMBAHKAN PENGAMAN: Reactives for full-data modeling (out-of-sample projections)
+  model_ses_full <- reactive({
+    req(ts_clean_final())
+    ses(ts_clean_final(), h = input$fh)
+  })
   
+  model_des_full <- reactive({
+    req(ts_clean_final())
+    holt(ts_clean_final(), h = input$fh)
+  })
+  
+  model_tes_full <- reactive({
+    req(ts_clean_final())
+    tryCatch({
+      forecast(ets(ts_clean_final(), model = "AAA"), h = input$fh)
+    }, error = function(e) {
+      tryCatch({
+        forecast(ets(ts_clean_final()), h = input$fh)
+      }, error = function(err) {
+        forecast(ses(ts_clean_final()), h = input$fh)
+      })
+    })
+  })
+  
+  model_arima_full <- reactive({
+    req(ts_clean_final())
+    if (input$custom_arima) {
+      tryCatch({
+        fit <- Arima(ts_clean_final(), order = c(input$arima_p, input$arima_d, input$arima_q))
+        forecast(fit, h = input$fh)
+      }, error = function(e) {
+        tryCatch({
+          forecast(auto.arima(ts_clean_final(), seasonal = TRUE), h = input$fh)
+        }, error = function(err) {
+          forecast(auto.arima(ts_clean_final(), seasonal = FALSE), h = input$fh)
+        })
+      })
+    } else {
+      tryCatch({
+        forecast(auto.arima(ts_clean_final(), seasonal = TRUE), h = input$fh)
+      }, error = function(e) {
+        forecast(auto.arima(ts_clean_final(), seasonal = FALSE), h = input$fh)
+      })
+    }
+  })
+  
+  best_model_name <- reactive({
+    req(accuracy_summary())
+    df <- accuracy_summary()
+    df_valid <- df[!is.na(df$MAPE), ]
+    if (nrow(df_valid) == 0) return(NULL)
+    df_valid$Metode[which.min(df_valid$MAPE)]
+  })
+  
+  best_model_type <- reactive({
+    req(best_model_name())
+    name <- best_model_name()
+    if (grepl("SES", name)) return("SES")
+    if (grepl("DES", name)) return("DES")
+    if (grepl("TES", name)) return("TES")
+    if (grepl("ARIMA", name)) return("ARIMA")
+    return(NULL)
+  })
+  
+
+  # DITAMBAHKAN PENGAMAN: Fungsi pembantu manual ribbon untuk ggplotly
+  add_forecast_ribbon <- function(p_obj, fc_obj) {
+    tryCatch({
+      times <- as.numeric(time(fc_obj$mean))
+      lower_80 <- as.numeric(fc_obj$lower[, "80%"])
+      upper_80 <- as.numeric(fc_obj$upper[, "80%"])
+      lower_95 <- as.numeric(fc_obj$lower[, "95%"])
+      upper_95 <- as.numeric(fc_obj$upper[, "95%"])
+      
+      ribbon_df <- data.frame(
+        time = times,
+        lower_80 = lower_80,
+        upper_80 = upper_80,
+        lower_95 = lower_95,
+        upper_95 = upper_95
+      )
+      
+      p_obj <- p_obj + 
+        geom_ribbon(data = ribbon_df, aes(x = time, ymin = lower_95, ymax = upper_95), 
+                    fill = "#17a2b8", alpha = 0.15, inherit.aes = FALSE, show.legend = FALSE) +
+        geom_ribbon(data = ribbon_df, aes(x = time, ymin = lower_80, ymax = upper_80), 
+                    fill = "#17a2b8", alpha = 0.25, inherit.aes = FALSE, show.legend = FALSE)
+      return(p_obj)
+    }, error = function(e) {
+      tryCatch({
+        times <- as.numeric(time(fc_obj$mean))
+        lower_80 <- as.numeric(fc_obj$lower[, 1])
+        upper_80 <- as.numeric(fc_obj$upper[, 1])
+        lower_95 <- as.numeric(fc_obj$lower[, 2])
+        upper_95 <- as.numeric(fc_obj$upper[, 2])
+        
+        ribbon_df <- data.frame(
+          time = times,
+          lower_80 = lower_80,
+          upper_80 = upper_80,
+          lower_95 = lower_95,
+          upper_95 = upper_95
+        )
+        
+        p_obj <- p_obj + 
+          geom_ribbon(data = ribbon_df, aes(x = time, ymin = lower_95, ymax = upper_95), 
+                      fill = "#17a2b8", alpha = 0.15, inherit.aes = FALSE, show.legend = FALSE) +
+          geom_ribbon(data = ribbon_df, aes(x = time, ymin = lower_80, ymax = upper_80), 
+                      fill = "#17a2b8", alpha = 0.25, inherit.aes = FALSE, show.legend = FALSE)
+        return(p_obj)
+      }, error = function(err) {
+        return(p_obj)
+      })
+    })
+  }
+
+
+  output$future_plot <- renderPlotly({
+    req(ts_clean_final(), input$selected_methods, input$selected_y)
+    p <- autoplot(ts_clean_final(), series = "Data Historis (Aktual)", size = 1)
+    warna_grafik <- c("Data Historis (Aktual)" = "black")
+    best_type <- tryCatch({ best_model_type() }, error = function(e) NULL)
+    if ("SES" %in% input$selected_methods && !is.null(model_ses_full())) {
+      p <- p + autolayer(model_ses_full()$mean, series = "Proyeksi SES", size = 1)
+      warna_grafik <- c(warna_grafik, "Proyeksi SES" = "red")
+      if (identical(best_type, "SES")) p <- add_forecast_ribbon(p, model_ses_full())
+    }
+    if ("DES" %in% input$selected_methods && !is.null(model_des_full())) {
+      p <- p + autolayer(model_des_full()$mean, series = "Proyeksi DES", size = 1)
+      warna_grafik <- c(warna_grafik, "Proyeksi DES" = "blue")
+      if (identical(best_type, "DES")) p <- add_forecast_ribbon(p, model_des_full())
+    }
+    if ("TES" %in% input$selected_methods && !is.null(model_tes_full())) {
+      p <- tryCatch({ p + autolayer(model_tes_full()$mean, series = "Proyeksi TES", size = 1) }, error = function(e) p)
+      warna_grafik <- c(warna_grafik, "Proyeksi TES" = "green")
+      if (identical(best_type, "TES")) p <- tryCatch({ add_forecast_ribbon(p, model_tes_full()) }, error = function(e) p)
+    }
+    if ("ARIMA" %in% input$selected_methods && !is.null(model_arima_full())) {
+      p <- p + autolayer(model_arima_full()$mean, series = "Proyeksi ARIMA/SARIMA", size = 1)
+      warna_grafik <- c(warna_grafik, "Proyeksi ARIMA/SARIMA" = "purple")
+      if (identical(best_type, "ARIMA")) p <- add_forecast_ribbon(p, model_arima_full())
+    }
+    p_gg <- p + theme_minimal() + labs(title = paste("Proyeksi Masa Depan untuk:", input$selected_y), x = "Tahun", y = "Nilai", color = "Model") + scale_color_manual(values = warna_grafik)
+    ggplotly(p_gg) %>% layout(hovermode = "x unified", xaxis = list(fixedrange = TRUE), yaxis = list(fixedrange = TRUE)) %>% config(displayModeBar = FALSE)
+  })
+
+  # DITAMBAHKAN PENGAMAN: Future projection table reactive
+  future_data_df <- reactive({
+    req(input$selected_methods, input$selected_y, input$fh)
+    
+    # Extract times using first active model
+    fc_obj <- NULL
+    if ("SES" %in% input$selected_methods && !is.null(model_ses_full())) {
+      fc_obj <- model_ses_full()
+    } else if ("DES" %in% input$selected_methods && !is.null(model_des_full())) {
+      fc_obj <- model_des_full()
+    } else if ("TES" %in% input$selected_methods && !is.null(model_tes_full())) {
+      fc_obj <- model_tes_full()
+    } else if ("ARIMA" %in% input$selected_methods && !is.null(model_arima_full())) {
+      fc_obj <- model_arima_full()
+    }
+    
+    req(fc_obj)
+    
+    times <- time(fc_obj$mean)
+    v_freq <- as.numeric(input$freq_choice)
+    years <- floor(times)
+    
+    months_indo <- c("Januari", "Februari", "Maret", "April", "Mei", "Juni", 
+                     "Juli", "Agustus", "September", "Oktober", "November", "Desember")
+    
+    if (v_freq == 12) {
+      m_indices <- round((times - years) * 12) + 1
+      m_indices[m_indices < 1] <- 1
+      m_indices[m_indices > 12] <- 12
+      month_names <- months_indo[m_indices]
+    } else if (v_freq == 52) {
+      w_indices <- round((times - years) * 52) + 1
+      month_names <- paste0("Minggu-", w_indices)
+    } else {
+      month_names <- "-"
+    }
+    
+    df <- data.frame(
+      Tahun = as.character(years),
+      Bulan = month_names,
+      stringsAsFactors = FALSE
+    )
+    
+    if ("SES" %in% input$selected_methods && !is.null(model_ses_full())) {
+      df$Proyeksi_SES <- round(as.numeric(model_ses_full()$mean), 2)
+    }
+    if ("DES" %in% input$selected_methods && !is.null(model_des_full())) {
+      df$Proyeksi_DES <- round(as.numeric(model_des_full()$mean), 2)
+    }
+    if ("TES" %in% input$selected_methods && !is.null(model_tes_full())) {
+      tryCatch({
+        df$Proyeksi_TES <- round(as.numeric(model_tes_full()$mean), 2)
+      }, error = function(e) {
+        df$Proyeksi_TES <- NA
+      })
+    }
+    if ("ARIMA" %in% input$selected_methods && !is.null(model_arima_full())) {
+      df$Proyeksi_ARIMA <- round(as.numeric(model_arima_full()$mean), 2)
+    }
+    
+    # Add bounds of the best model
+    best_type <- tryCatch({ best_model_type() }, error = function(e) NULL)
+    if (!is.null(best_type)) {
+      best_fc <- NULL
+      if (best_type == "SES" && "SES" %in% input$selected_methods) best_fc <- model_ses_full()
+      if (best_type == "DES" && "DES" %in% input$selected_methods) best_fc <- model_des_full()
+      if (best_type == "TES" && "TES" %in% input$selected_methods) best_fc <- model_tes_full()
+      if (best_type == "ARIMA" && "ARIMA" %in% input$selected_methods) best_fc <- model_arima_full()
+      
+      if (!is.null(best_fc)) {
+        tryCatch({
+          df$Bawah_80 <- round(as.numeric(best_fc$lower[, "80%"]), 2)
+          df$Atas_80 <- round(as.numeric(best_fc$upper[, "80%"]), 2)
+          df$Bawah_95 <- round(as.numeric(best_fc$lower[, "95%"]), 2)
+          df$Atas_95 <- round(as.numeric(best_fc$upper[, "95%"]), 2)
+          
+          colnames(df)[colnames(df) == "Bawah_80"] <- paste0("Bawah_80_(", best_type, ")")
+          colnames(df)[colnames(df) == "Atas_80"] <- paste0("Atas_80_(", best_type, ")")
+          colnames(df)[colnames(df) == "Bawah_95"] <- paste0("Bawah_95_(", best_type, ")")
+          colnames(df)[colnames(df) == "Atas_95"] <- paste0("Atas_95_(", best_type, ")")
+        }, error = function(e) {
+          tryCatch({
+            df$Bawah_80 <- round(as.numeric(best_fc$lower[, 1]), 2)
+            df$Atas_80 <- round(as.numeric(best_fc$upper[, 1]), 2)
+            df$Bawah_95 <- round(as.numeric(best_fc$lower[, 2]), 2)
+            df$Atas_95 <- round(as.numeric(best_fc$upper[, 2]), 2)
+            
+            colnames(df)[colnames(df) == "Bawah_80"] <- paste0("Bawah_80_(", best_type, ")")
+            colnames(df)[colnames(df) == "Atas_80"] <- paste0("Atas_80_(", best_type, ")")
+            colnames(df)[colnames(df) == "Bawah_95"] <- paste0("Bawah_95_(", best_type, ")")
+            colnames(df)[colnames(df) == "Atas_95"] <- paste0("Atas_95_(", best_type, ")")
+          }, error = function(err) {})
+        })
+      }
+    }
+    
+    return(df)
+  })
+  
+  output$future_table <- renderDT({
+    req(future_data_df())
+    datatable(future_data_df(), 
+              rownames = FALSE, 
+              options = list(
+                pageLength = 12, 
+                dom = 'tp', 
+                scrollX = TRUE,
+                initComplete = JS(
+                  "function(settings, json) {",
+                  "$(this.api().table().header()).css({'background-color': '#0073b7', 'color': '#fff', 'font-weight': 'bold'});",
+                  "}"
+                )
+              ))
+  })
+  
+  output$download_future_csv <- downloadHandler(
+    filename = function() {
+      paste0("proyeksi_masa_depan_", Sys.Date(), ".csv")
+    },
+    content = function(file) {
+      req(future_data_df())
+      write.csv(future_data_df(), file, row.names = FALSE)
+    }
+  )
+  
+
   # DITAMBAHKAN PENGAMAN: Residual plots and Ljung-Box test
   output$acf_plot <- renderPlot({
     req(input$diag_model_choice)
@@ -1578,8 +1863,8 @@ server <- function(input, output, session) {
       "</div>"
     ))
   })
-  
-  
+
+
 }
 
 shinyApp(ui, server)
