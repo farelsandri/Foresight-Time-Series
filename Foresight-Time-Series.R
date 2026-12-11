@@ -718,8 +718,10 @@ server <- function(input, output, session) {
         
       } else {
         # Logika Parsing Data Vertikal (Jika user mengunggah file vertikal csv bersih)
-        # Cek apakah baris 1 berisi kata "Tahun" atau "Paspor" untuk menentukan baris header riil
-        if (any(isTRUE(grepl("Tahun", raw[1,]))) || any(isTRUE(grepl("Bulan", raw[1,]))) || any(isTRUE(grepl("Malaysia", raw[1,])))) { # DITAMBAHKAN PENGAMAN
+        # Cek apakah baris 1 berisi kata "Tahun" atau "Bulan" untuk menentukan baris header riil
+        first_row_chars <- as.character(raw[1, ])
+        if (any(grepl("Tahun", first_row_chars, ignore.case = TRUE), na.rm = TRUE) ||
+            any(grepl("Bulan", first_row_chars, ignore.case = TRUE), na.rm = TRUE)) {
           header_row <- as.character(raw[1, ])
           df_final <- raw[2:nrow(raw), ]
         } else {
@@ -934,10 +936,24 @@ server <- function(input, output, session) {
     ))
   })
   
-  # Event Handling Edit Sel Tabel Manual
+  # Event Handling Edit Sel Tabel Manual (DT rownames = FALSE -> col 0-based)
   observeEvent(input$table_clean_cell_edit, {
+    req(v$data)
     info <- input$table_clean_cell_edit
-    v$data[info$row, info$col] <- info$value
+    col_idx <- info$col + 1
+    if (info$row < 1 || info$row > nrow(v$data) || col_idx < 1 || col_idx > ncol(v$data)) {
+      return(NULL)
+    }
+    if (col_idx >= 3) {
+      num_val <- suppressWarnings(as.numeric(info$value))
+      if (is.na(num_val)) {
+        showNotification("Input harus berupa angka yang valid untuk kolom variabel.", type = "error")
+        return(NULL)
+      }
+      v$data[info$row, col_idx] <- num_val
+    } else {
+      v$data[info$row, col_idx] <- as.character(info$value)
+    }
   })
   
   # Event Handling Tambah Baris Baru
@@ -1013,16 +1029,12 @@ server <- function(input, output, session) {
     return(res)
   })
   
-  # Pembagian Data Menjadi Testing
+  # Pembagian Data Menjadi Testing (tanpa tsclean agar validasi tetap terhadap data aktual)
   ts_test <- reactive({
     req(ts_clean_final())
     total_len <- length(ts_clean_final())
     split_point <- round(total_len * (input$train_ratio / 100))
-    res <- subset(ts_clean_final(), start = split_point + 1)
-    if (input$use_tsclean) {
-      res <- forecast::tsclean(res)
-    }
-    return(res)
+    subset(ts_clean_final(), start = split_point + 1)
   })
   
   # Render DT Table Editor (DENGAN HEADER RESMI WARNA BIRU YANG BERSIH DI PALING ATAS)
@@ -1428,7 +1440,7 @@ server <- function(input, output, session) {
     if("ARIMA" %in% input$selected_methods) { p <- p + autolayer(model_arima()$mean, series = "Ramalan ARIMA/SARIMA", size = 1); warna_grafik <- c(warna_grafik, "Ramalan ARIMA/SARIMA" = "purple") }
     
     p_gg <- p + theme_minimal() + 
-      labs(title = paste("Uji Validasi Model pada Kolom/Negara:", input$selected_y), x = "Tahun", y = "Jumlah Kunjungan", color = "Komponen") + 
+      labs(title = paste("Uji Validasi Model pada Variabel:", input$selected_y), x = "Tahun", y = "Nilai", color = "Komponen") + 
       scale_color_manual(values = warna_grafik)
     
     # DITAMBAHKAN PENGAMAN: Disable zoom/pan and hide modebar
