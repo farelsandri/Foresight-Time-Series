@@ -4,371 +4,697 @@ library(forecast)
 library(ggplot2)
 library(tseries)
 library(DT)
-library(readxl) 
+library(readxl)
 library(shinycssloaders)
 library(shinyBS)
 library(plotly)
 
 # ==============================================================================
-# 1. INTERMUKA PENGGUNA (UI)
+# 0. KONFIGURASI GLOBAL & FUNGSI PEMBANTU
+# ==============================================================================
+
+MONTHS_ID <- c(
+  "Januari", "Februari", "Maret", "April", "Mei", "Juni",
+  "Juli", "Agustus", "September", "Oktober", "November", "Desember"
+)
+
+# Palet Apple-inspired (Colorblind-Safe & Kontras Tinggi di Latar Putih)
+PALETTE_MODELS <- list(
+  actual  = "#1D1D1F",
+  testing = "#FF9500",
+  SES     = "#AF52DE",
+  DES     = "#007AFF",
+  TES     = "#00875A",
+  ARIMA   = "#FF2D55"
+)
+
+# Parser angka yang aman untuk format Indonesia (1.234,56), Inggris (1,234.56),
+# angka negatif (-123 / (123)), desimal, dan mempertahankan NA
+parse_number_id <- function(x) {
+  if (is.numeric(x)) return(as.numeric(x))
+  s <- trimws(as.character(x))
+  out <- rep(NA_real_, length(s))
+
+  for (i in seq_along(s)) {
+    val <- s[i]
+    if (is.na(val) || val == "" || val %in% c("-", "NA", "N/A", "null", "NULL")) {
+      next
+    }
+
+    is_neg <- FALSE
+    if (grepl("^\\(.*\\)$", val)) {
+      is_neg <- TRUE
+      val <- gsub("^\\(|\\)$", "", val)
+    }
+
+    val <- gsub("\\s+|Rp|\\$|%", "", val)
+    if (startsWith(val, "-")) {
+      is_neg <- TRUE
+      val <- sub("^-+", "", val)
+    } else if (startsWith(val, "+")) {
+      val <- sub("^\\++", "", val)
+    }
+
+    # Sisakan hanya digit, titik, dan koma
+    val <- gsub("[^0-9.,]", "", val)
+    if (val == "") next
+
+    has_dot <- grepl("\\.", val)
+    has_comma <- grepl(",", val)
+
+    if (has_dot && has_comma) {
+      last_dot <- tail(gregexpr("\\.", val)[[1]], 1)
+      last_comma <- tail(gregexpr(",", val)[[1]], 1)
+      if (last_comma > last_dot) {
+        # Format ID: 1.234,56
+        val <- gsub("\\.", "", val)
+        val <- sub(",", ".", val)
+      } else {
+        # Format EN: 1,234.56
+        val <- gsub(",", "", val)
+      }
+    } else if (has_comma) {
+      # Jika koma diikuti tepat 3 digit dan bukan 0,xxx -> pemisah ribuan
+      if (grepl("^\\d{1,3}(,\\d{3})+$", val)) {
+        val <- gsub(",", "", val)
+      } else {
+        val <- gsub(",", ".", val)
+      }
+    } else if (has_dot) {
+      # Jika titik berulang atau pola ribuan ID (mis. 15.000 atau 1.234.567)
+      if (grepl("^\\d{1,3}(\\.\\d{3})+$", val)) {
+        val <- gsub("\\.", "", val)
+      }
+    }
+
+    num <- suppressWarnings(as.numeric(val))
+    if (!is.na(num)) {
+      out[i] <- if (is_neg) -num else num
+    }
+  }
+  out
+}
+
+# Tema Apple Clean Light untuk seluruh plot ggplot2 statis (hanya hex valid R)
+theme_foresight <- function() {
+  theme_minimal(base_family = "sans") +
+    theme(
+      panel.background  = element_rect(fill = "transparent", color = NA),
+      plot.background   = element_rect(fill = "transparent", color = NA),
+      strip.background  = element_rect(fill = "#F2F2F7", color = NA),
+      strip.text        = element_text(color = "#1D1D1F", face = "bold", size = 10),
+      text              = element_text(color = "#1D1D1F"),
+      plot.title        = element_text(color = "#1D1D1F", face = "bold", size = 13, margin = margin(b = 8)),
+      plot.subtitle     = element_text(color = "#6E6E73", size = 10),
+      axis.title        = element_text(color = "#3A3A3C", size = 10),
+      axis.text         = element_text(color = "#6E6E73", size = 9),
+      panel.grid.major  = element_line(color = "#E5E5EA", linewidth = 0.45),
+      panel.grid.minor  = element_blank(),
+      legend.background = element_rect(fill = "transparent", color = NA),
+      legend.key        = element_rect(fill = "transparent", color = NA),
+      legend.text       = element_text(color = "#1D1D1F")
+    )
+}
+
+# Komponen Callout Terpadu untuk Uji Statistik (ADF & Ljung-Box) - Light Mode
+build_result_callout <- function(title, is_ok, status_label, metrics_rows, conclusion_html, footnote = NULL) {
+  accent <- if (is_ok) "#1E8E3E" else "#D93025"
+  bg_rgba <- if (is_ok) "#EAF9EE" else "#FEF0EF"
+  icon_name <- if (is_ok) "check-circle" else "exclamation-triangle"
+
+  rows_html <- paste(vapply(names(metrics_rows), function(k) {
+    paste0(
+      "<tr>",
+      "<td style='padding: 5px 12px 5px 0; color: #6E6E73; font-size: 13px;'>", k, "</td>",
+      "<td style='padding: 5px 0; color: #1D1D1F; font-weight: 600; font-size: 13px; font-variant-numeric: tabular-nums;'>", metrics_rows[[k]], "</td>",
+      "</tr>"
+    )
+  }, character(1)), collapse = "")
+
+  foot_html <- if (!is.null(footnote)) {
+    paste0("<div style='font-size: 12px; color: #6E6E73; margin-top: 10px;'>", footnote, "</div>")
+  } else ""
+
+  HTML(paste0(
+    "<div class='result-callout' style='border: 1px solid ", accent, "; border-left: 5px solid ", accent,
+    "; padding: 16px 18px; border-radius: 12px; background: ", bg_rgba, "; margin-top: 14px;'>",
+    "  <h4 style='margin: 0 0 10px 0; font-weight: 700; color: #1D1D1F; font-size: 15px;'>", title, "</h4>",
+    "  <table style='width: 100%; max-width: 480px; border-collapse: collapse; margin-bottom: 10px;'>", rows_html, "</table>",
+    "  <div style='display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 8px; background: #FFFFFF; border: 1px solid ", accent, "; color: ", accent, "; font-weight: 700; font-size: 13px;'>",
+    "    <i class='fa fa-", icon_name, "'></i> <span>", status_label, "</span>",
+    "  </div>",
+    "  <p style='margin: 10px 0 0 0; font-size: 13px; line-height: 1.55; color: #3A3A3C;'>", conclusion_html, "</p>",
+    foot_html,
+    "</div>"
+  ))
+}
+
+# Helper Pemodelan Terpusat dengan Pelacakan Fallback
+fit_forecast_model <- function(ts_obj, method, h, custom_arima = FALSE, p = 1, d = 1, q = 1) {
+  if (is.null(ts_obj) || length(ts_obj) < 3 || is.na(h) || h < 1) {
+    return(list(fc = NULL, actual_model = method, fallback_used = FALSE, fallback_reason = NULL, error = "Data atau horizon tidak mencukupi."))
+  }
+
+  if (method == "SES") {
+    res <- tryCatch({
+      fc <- ses(ts_obj, h = h)
+      list(fc = fc, actual_model = "SES", fallback_used = FALSE, fallback_reason = NULL, error = NULL)
+    }, error = function(e) {
+      list(fc = NULL, actual_model = "SES", fallback_used = FALSE, fallback_reason = NULL, error = e$message)
+    })
+    return(res)
+  }
+
+  if (method == "DES") {
+    res <- tryCatch({
+      fc <- holt(ts_obj, h = h)
+      list(fc = fc, actual_model = "DES (Holt's)", fallback_used = FALSE, fallback_reason = NULL, error = NULL)
+    }, error = function(e) {
+      list(fc = NULL, actual_model = "DES", fallback_used = FALSE, fallback_reason = NULL, error = e$message)
+    })
+    return(res)
+  }
+
+  if (method == "TES") {
+    res <- tryCatch({
+      fc <- forecast(ets(ts_obj, model = "AAA"), h = h)
+      list(fc = fc, actual_model = "TES (Holt-Winters AAA)", fallback_used = FALSE, fallback_reason = NULL, error = NULL)
+    }, error = function(e1) {
+      tryCatch({
+        fit_ets <- ets(ts_obj)
+        fc <- forecast(fit_ets, h = h)
+        m_code <- paste0("ETS(", paste(fit_ets$components[1:3], collapse = ","), ")")
+        list(fc = fc, actual_model = m_code, fallback_used = TRUE,
+             fallback_reason = paste("Model AAA tidak cocok, otomatis beralih ke", m_code), error = NULL)
+      }, error = function(e2) {
+        tryCatch({
+          fc <- ses(ts_obj, h = h)
+          list(fc = fc, actual_model = "SES (Fallback)", fallback_used = TRUE,
+               fallback_reason = "Data/siklus musiman tidak mencukupi untuk TES, beralih ke SES.", error = NULL)
+        }, error = function(e3) {
+          list(fc = NULL, actual_model = "TES", fallback_used = FALSE, fallback_reason = NULL, error = e3$message)
+        })
+      })
+    })
+    return(res)
+  }
+
+  if (method == "ARIMA") {
+    if (isTRUE(custom_arima)) {
+      res <- tryCatch({
+        fit <- Arima(ts_obj, order = c(p, d, q))
+        fc <- forecast(fit, h = h)
+        list(fc = fc, actual_model = paste0("ARIMA(", p, ",", d, ",", q, ")"), fallback_used = FALSE, fallback_reason = NULL, error = NULL)
+      }, error = function(e1) {
+        tryCatch({
+          fit <- auto.arima(ts_obj, seasonal = TRUE)
+          fc <- forecast(fit, h = h)
+          list(fc = fc, actual_model = "Auto ARIMA/SARIMA (Fallback)", fallback_used = TRUE,
+               fallback_reason = paste0("Order manual (", p, ",", d, ",", q, ") gagal konvergen, beralih ke Auto ARIMA."), error = NULL)
+        }, error = function(e2) {
+          tryCatch({
+            fit <- auto.arima(ts_obj, seasonal = FALSE)
+            fc <- forecast(fit, h = h)
+            list(fc = fc, actual_model = "Auto ARIMA Non-Musiman (Fallback)", fallback_used = TRUE,
+                 fallback_reason = "Order manual & SARIMA gagal, beralih ke Auto ARIMA non-musiman.", error = NULL)
+          }, error = function(e3) {
+            list(fc = NULL, actual_model = "ARIMA", fallback_used = FALSE, fallback_reason = NULL, error = e3$message)
+          })
+        })
+      })
+      return(res)
+    } else {
+      res <- tryCatch({
+        fit <- auto.arima(ts_obj, seasonal = TRUE)
+        fc <- forecast(fit, h = h)
+        list(fc = fc, actual_model = "Auto ARIMA / SARIMA", fallback_used = FALSE, fallback_reason = NULL, error = NULL)
+      }, error = function(e1) {
+        tryCatch({
+          fit <- auto.arima(ts_obj, seasonal = FALSE)
+          fc <- forecast(fit, h = h)
+          list(fc = fc, actual_model = "Auto ARIMA Non-Musiman (Fallback)", fallback_used = TRUE,
+               fallback_reason = "Komponen musiman tidak dapat diestimasi, beralih ke ARIMA non-musiman.", error = NULL)
+        }, error = function(e2) {
+          list(fc = NULL, actual_model = "ARIMA", fallback_used = FALSE, fallback_reason = NULL, error = e2$message)
+        })
+      })
+      return(res)
+    }
+  }
+
+  list(fc = NULL, actual_model = method, fallback_used = FALSE, fallback_reason = NULL, error = "Metode tidak dikenali.")
+}
+
+# Dataset contoh bawaan (36 bulan, 2023-2025)
+create_sample_dataset <- function() {
+  data.frame(
+    Tahun = as.character(rep(2023:2025, each = 12)),
+    Bulan = rep(MONTHS_ID, times = 3),
+    Penjualan = c(
+      12400, 11850, 13200, 14100, 13900, 15200, 16100, 15800, 14600, 15100, 16400, 18900,
+      13500, 12950, 14400, 15300, 15100, 16800, 17900, 17400, 16200, 16900, 18200, 21100,
+      14900, 14300, 16000, 17100, 16800, 18600, 19800, 19300, 17900, 18700, 20200, 23400
+    ),
+    Pengunjung = c(
+      3100, 2950, 3400, 3650, 3580, 3920, 4150, 4050, 3780, 3890, 4220, 4850,
+      3380, 3210, 3680, 3910, 3850, 4290, 4580, 4460, 4120, 4310, 4670, 5390,
+      3750, 3590, 4080, 4360, 4280, 4750, 5060, 4920, 4570, 4780, 5160, 5980
+    ),
+    stringsAsFactors = FALSE
+  )
+}
+
+# ==============================================================================
+# 1. ANTARMUKA PENGGUNA (UI)
 # ==============================================================================
 ui <- dashboardPage(
-  skin = "green",
-  dashboardHeader(title = "Foresight Dashboard"),
+  skin = "blue",
+  title = "Foresight Dashboard | Time Series Forecasting",
+  dashboardHeader(
+    title = tags$span(
+      icon("chart-line", style = "margin-right: 8px; color: #56B4E9;"),
+      "Foresight",
+      tags$span("TS", style = "color: #4F8EF7; font-weight: 800; margin-left: 3px;")
+    )
+  ),
   dashboardSidebar(
-    fileInput("file", "Pilih File yang Ingin di Analisis (CSV / Excel)", 
+    width = 275,
+    tags$div(
+      class = "sidebar-section-label",
+      icon("database"), " SUMBER DATA"
+    ),
+    fileInput("file", "Unggah File (CSV / Excel)",
               accept = c(".csv", ".xlsx", ".xls")),
-    selectInput("freq_choice", "Frekuensi Data:", 
+    actionButton("btn_load_sample", "Gunakan Data Contoh",
+                 icon = icon("flask"), class = "btn-sample-sidebar"),
+    selectInput("freq_choice", "Frekuensi Data:",
                 choices = c("Bulanan (12)" = 12, "Tahunan (1)" = 1, "Mingguan (52)" = 52)),
     checkboxInput("use_tsclean", "Bersihkan Outlier Otomatis (tsclean)", value = FALSE),
-    
-    # Dropdown Pemilih Kolom Variabel Dinamis
     uiOutput("select_y_variable"),
-    
-    hr(),
-    sliderInput("train_ratio", "Proporsi Data Training (%):", 
+
+    tags$div(class = "sidebar-divider"),
+    tags$div(
+      class = "sidebar-section-label",
+      icon("sliders-h"), " KONFIGURASI MODEL"
+    ),
+    sliderInput("train_ratio", "Proporsi Data Training (%):",
                 min = 50, max = 95, value = 80, step = 5),
-    hr(),
     checkboxGroupInput("selected_methods", "Metode yang Dievaluasi:",
-                       choices = c("SES" = "SES", 
-                                   "DES (Holt's)" = "DES", 
+                       choices = c("SES" = "SES",
+                                   "DES (Holt's)" = "DES",
                                    "TES (Holt-Winters)" = "TES",
                                    "ARIMA / SARIMA" = "ARIMA"),
                        selected = c("SES", "DES", "TES", "ARIMA")),
     checkboxInput("custom_arima", "Atur Parameter ARIMA Manual", value = FALSE),
     conditionalPanel(
       condition = "input.custom_arima == true",
-      fluidRow(style = "margin: 0px 5px;",
+      fluidRow(
+        style = "margin: 0px 5px;",
         column(4, style = "padding: 2px;", numericInput("arima_p", "p", value = 1, min = 0, max = 5, step = 1)),
         column(4, style = "padding: 2px;", numericInput("arima_d", "d", value = 1, min = 0, max = 2, step = 1)),
         column(4, style = "padding: 2px;", numericInput("arima_q", "q", value = 1, min = 0, max = 5, step = 1))
       )
     ),
-    hr(),
-    numericInput("fh", "Horizon Peramalan ke Depan:", value = 12, min = 1),
-    
-    # Tour Guide Button
-    actionButton("btn_guide", "Panduan Penggunaan", icon = icon("info-circle"), class = "btn-info", style = "width: 90%; margin: 10px 5%; font-weight: 600;"),
-    
+
+    tags$div(class = "sidebar-divider"),
+    tags$div(
+      class = "sidebar-section-label",
+      icon("forward"), " PROYEKSI"
+    ),
+    numericInput("fh", "Horizon Peramalan ke Depan:", value = 12, min = 1, max = 120),
+
+    actionButton("btn_guide", "Panduan Penggunaan",
+                 icon = icon("question-circle"), class = "btn-guide-sidebar"),
+
     # Tooltips
-    bsTooltip("file", "Pilih file CSV atau Excel yang berisi data runtun waktu historis.", placement = "right", trigger = "hover"),
-    bsTooltip("freq_choice", "Tentukan frekuensi data runtun waktu (misal: 12 untuk bulanan, 1 untuk tahunan, 52 untuk mingguan).", placement = "right", trigger = "hover"),
-    bsTooltip("use_tsclean", "Mendeteksi dan membersihkan outlier secara otomatis menggunakan fungsi tsclean sebelum pemodelan.", placement = "right", trigger = "hover"),
-    bsTooltip("train_ratio", "Proporsi data historis (%) yang dialokasikan sebagai data training untuk melatih model.", placement = "right", trigger = "hover"),
+    bsTooltip("file", "Unggah file CSV (pemisah koma atau titik-koma) atau Excel (.xlsx/.xls) berisi data runtun waktu historis.", placement = "right", trigger = "hover"),
+    bsTooltip("btn_load_sample", "Muat dataset contoh 36 bulan (2023-2025) untuk langsung mencoba seluruh fitur dashboard.", placement = "right", trigger = "hover"),
+    bsTooltip("freq_choice", "Tentukan frekuensi musiman data: 12 (bulanan), 1 (tahunan), atau 52 (mingguan).", placement = "right", trigger = "hover"),
+    bsTooltip("use_tsclean", "Mendeteksi dan mengganti outlier pada data input pemodelan & proyeksi menggunakan tsclean() sebelum pemodelan.", placement = "right", trigger = "hover"),
+    bsTooltip("train_ratio", "Persentase data historis awal yang digunakan untuk melatih model sebelum diuji pada sisa data (testing).", placement = "right", trigger = "hover"),
     bsTooltip("selected_methods", "Pilih metode peramalan yang ingin dibandingkan tingkat akurasinya.", placement = "right", trigger = "hover"),
     bsTooltip("custom_arima", "Aktifkan untuk mengatur parameter ARIMA (p, d, q) secara manual.", placement = "right", trigger = "hover"),
-    bsTooltip("fh", "Horizon peramalan adalah jumlah periode waktu ke depan yang ingin diproyeksikan.", placement = "right", trigger = "hover"),
-    bsTooltip("btn_guide", "Klik untuk membuka panduan interaktif langkah penggunaan aplikasi.", placement = "right", trigger = "hover")
+    bsTooltip("fh", "Jumlah periode waktu ke depan yang ingin diproyeksikan (maksimal 5x frekuensi data).", placement = "right", trigger = "hover"),
+    bsTooltip("btn_guide", "Buka panduan penggunaan aplikasi.", placement = "right", trigger = "hover")
   ),
   dashboardBody(
     tags$head(
-      tags$link(rel = "stylesheet", href = "https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700&display=swap"),
       tags$style(HTML("
-        /* Custom Font & Global Glass Background */
-        body, .wrapper, .content-wrapper, .right-side, .main-sidebar, .left-side {
-          font-family: 'Plus Jakarta Sans', sans-serif !important;
-          background: linear-gradient(135deg, #0b132b 0%, #1c2541 50%, #3a506b 100%) !important;
-          color: #f1f5f9 !important;
+        :root {
+          --bg-base: #F5F5F7;
+          --bg-grad: linear-gradient(180deg, #F5F5F7 0%, #FFFFFF 100%);
+          --surface: rgba(255, 255, 255, 0.88);
+          --surface-solid: #FFFFFF;
+          --border: rgba(0, 0, 0, 0.08);
+          --text-main: #1D1D1F;
+          --text-muted: #6E6E73;
+          --primary: #007AFF;
+          --success: #34C759;
+          --warning: #FF9500;
+          --danger: #FF3B30;
+          --radius-lg: 16px;
+          --radius-md: 10px;
+          --font-sf: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Helvetica Neue', system-ui, sans-serif;
         }
-        
-        /* Glass Header Styles */
+
+        body, .wrapper, .content-wrapper, .right-side, h1, h2, h3, h4, h5, h6 {
+          font-family: var(--font-sf) !important;
+          -webkit-font-smoothing: antialiased;
+          -moz-osx-font-smoothing: grayscale;
+        }
+        body, .wrapper, .content-wrapper, .right-side {
+          background: var(--bg-grad) !important;
+          color: var(--text-main);
+        }
+
+        /* Header & Sidebar (Apple Frosted White) */
         .main-header .logo {
-          background: rgba(255, 255, 255, 0.08) !important;
-          backdrop-filter: blur(10px) !important;
-          -webkit-backdrop-filter: blur(10px) !important;
-          border-bottom: 1px solid rgba(255, 255, 255, 0.15) !important;
-          border-right: 1px solid rgba(255, 255, 255, 0.15) !important;
-          color: #ffffff !important;
-          font-weight: 700 !important;
+          background: rgba(255, 255, 255, 0.86) !important;
+          backdrop-filter: blur(20px);
+          -webkit-backdrop-filter: blur(20px);
+          border-bottom: 1px solid var(--border) !important;
+          border-right: 1px solid var(--border) !important;
+          color: var(--text-main) !important;
+          font-weight: 700;
+          letter-spacing: -0.02em;
         }
         .main-header .navbar {
-          background: rgba(255, 255, 255, 0.05) !important;
-          backdrop-filter: blur(10px) !important;
-          -webkit-backdrop-filter: blur(10px) !important;
-          border-bottom: 1px solid rgba(255, 255, 255, 0.15) !important;
+          background: rgba(255, 255, 255, 0.82) !important;
+          backdrop-filter: blur(20px);
+          -webkit-backdrop-filter: blur(20px);
+          border-bottom: 1px solid var(--border) !important;
         }
-        
-        /* Glass Sidebar Styles */
+        .main-header .navbar .sidebar-toggle {
+          color: var(--text-main) !important;
+        }
+        .main-header .navbar .sidebar-toggle:hover {
+          background: rgba(0, 0, 0, 0.05) !important;
+        }
         .main-sidebar {
-          background: rgba(255, 255, 255, 0.03) !important;
-          backdrop-filter: blur(15px) !important;
-          -webkit-backdrop-filter: blur(15px) !important;
-          border-right: 1px solid rgba(255, 255, 255, 0.1) !important;
+          background: rgba(255, 255, 255, 0.88) !important;
+          backdrop-filter: blur(20px);
+          -webkit-backdrop-filter: blur(20px);
+          border-right: 1px solid var(--border) !important;
         }
         .sidebar {
-          color: #e2e8f0 !important;
+          color: var(--text-main);
+          padding-bottom: 24px;
         }
-        .sidebar-menu > li > a {
-          color: #cbd5e1 !important;
+        .sidebar-section-label {
+          font-size: 11px;
+          font-weight: 700;
+          letter-spacing: 0.06em;
+          color: var(--text-muted);
+          padding: 14px 15px 4px 15px;
+          text-transform: uppercase;
         }
-        .sidebar-menu > li:hover > a, .sidebar-menu > li.active > a {
-          background: rgba(255, 255, 255, 0.1) !important;
-          color: #ffffff !important;
+        .sidebar-divider {
+          border-top: 1px solid var(--border);
+          margin: 10px 15px;
         }
-        
-        /* Liquid Glass Card Boxes */
+        .btn-sample-sidebar {
+          width: calc(100% - 30px);
+          margin: 0 15px 10px 15px;
+          background: rgba(0, 122, 255, 0.1) !important;
+          border: 1px solid rgba(0, 122, 255, 0.35) !important;
+          color: #007AFF !important;
+          font-weight: 600;
+        }
+        .btn-sample-sidebar:hover {
+          background: rgba(0, 122, 255, 0.18) !important;
+        }
+        .btn-guide-sidebar {
+          width: calc(100% - 30px);
+          margin: 10px 15px;
+          background: #F2F2F7 !important;
+          border: 1px solid var(--border) !important;
+          color: var(--text-main) !important;
+          font-weight: 600;
+        }
+
+        /* Apple Clean Cards & Tabs */
         .box, .info-box, .nav-tabs-custom {
-          background: rgba(255, 255, 255, 0.12) !important;
-          backdrop-filter: blur(16px) !important;
-          -webkit-backdrop-filter: blur(16px) !important;
-          border-radius: 20px !important;
-          border: 1px solid rgba(255, 255, 255, 0.2) !important;
-          box-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.25) !important;
-          color: #f8fafc !important;
+          background: var(--surface) !important;
+          backdrop-filter: blur(20px);
+          -webkit-backdrop-filter: blur(20px);
+          border-radius: var(--radius-lg) !important;
+          border: 1px solid var(--border) !important;
+          box-shadow: 0 4px 24px rgba(0, 0, 0, 0.05) !important;
+          color: var(--text-main);
         }
         .box-header {
-          border-top-left-radius: 19px !important;
-          border-top-right-radius: 19px !important;
-          border-bottom: 1px solid rgba(255, 255, 255, 0.15) !important;
-          color: #ffffff !important;
+          border-top-left-radius: var(--radius-lg) !important;
+          border-top-right-radius: var(--radius-lg) !important;
+          border-bottom: 1px solid var(--border) !important;
+          background: rgba(255, 255, 255, 0.6) !important;
+          padding: 14px 18px !important;
         }
         .box-header .box-title {
-          color: #ffffff !important;
-          font-weight: 600 !important;
-          text-shadow: 0 1px 2px rgba(0, 0, 0, 0.4) !important;
+          color: var(--text-main) !important;
+          font-weight: 700;
+          font-size: 15px;
+          letter-spacing: -0.01em;
         }
-        
-        /* Tab Box Glassmorphism */
-        .nav-tabs-custom {
-          border: 1px solid rgba(255, 255, 255, 0.2) !important;
+        .box-body {
+          padding: 18px !important;
+          color: var(--text-main);
         }
+
+        /* Segmented Apple-style Nav Tabs */
         .nav-tabs-custom > .nav-tabs {
-          background: transparent !important;
-          border-bottom: 1px solid rgba(255, 255, 255, 0.15) !important;
-          border-top-right-radius: 20px;
-          border-top-left-radius: 20px;
+          background: #F2F2F7 !important;
+          border-bottom: 1px solid var(--border) !important;
+          padding: 8px 12px 8px 12px;
+          border-top-left-radius: var(--radius-lg);
+          border-top-right-radius: var(--radius-lg);
         }
         .nav-tabs-custom > .nav-tabs > li > a {
-          color: #cbd5e1 !important;
-          border-radius: 10px 10px 0 0 !important;
+          color: var(--text-muted) !important;
+          font-weight: 600;
+          font-size: 13.5px;
+          border-radius: 10px !important;
+          border: none !important;
+          padding: 8px 15px;
+          margin-right: 4px;
+          transition: all 0.18s ease;
         }
         .nav-tabs-custom > .nav-tabs > li > a:hover {
-          background: rgba(255, 255, 255, 0.08) !important;
-          color: #ffffff !important;
+          background: rgba(0, 0, 0, 0.04) !important;
+          color: var(--text-main) !important;
+        }
+        .nav-tabs-custom > .nav-tabs > li.active {
+          border-top: none !important;
         }
         .nav-tabs-custom > .nav-tabs > li.active > a {
-          background: rgba(255, 255, 255, 0.18) !important;
-          color: #ffffff !important;
-          border-top: none !important;
-          border-left: none !important;
-          border-right: none !important;
+          background: #FFFFFF !important;
+          color: #007AFF !important;
+          box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08) !important;
         }
         .nav-tabs-custom > .tab-content {
           background: transparent !important;
-          border-bottom-right-radius: 20px;
-          border-bottom-left-radius: 20px;
-          color: #f8fafc !important;
+          padding: 18px !important;
         }
-        
-        /* Value Box styling (Glassmorphic) */
+
+        /* Value Boxes (Apple Widget Style) */
         .small-box {
-          backdrop-filter: blur(12px) !important;
-          -webkit-backdrop-filter: blur(12px) !important;
-          border-radius: 20px !important;
-          box-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.2) !important;
-          transition: transform 0.2s ease-in-out, box-shadow 0.2s ease-in-out !important;
-        }
-        .small-box.bg-blue {
-          background: rgba(0, 123, 255, 0.2) !important;
-          border: 1px solid rgba(0, 123, 255, 0.35) !important;
-        }
-        .small-box.bg-green {
-          background: rgba(40, 167, 69, 0.3) !important;
-          border: 1px solid rgba(40, 167, 69, 0.45) !important;
-        }
-        .small-box.bg-purple {
-          background: rgba(111, 66, 193, 0.25) !important;
-          border: 1px solid rgba(111, 66, 193, 0.4) !important;
-        }
-        .small-box.bg-teal {
-          background: rgba(32, 201, 151, 0.25) !important;
-          border: 1px solid rgba(32, 201, 151, 0.4) !important;
-        }
-        .small-box.bg-aqua {
-          background: rgba(23, 162, 184, 0.25) !important;
-          border: 1px solid rgba(23, 162, 184, 0.4) !important;
+          background: #FFFFFF !important;
+          border-radius: var(--radius-lg) !important;
+          box-shadow: 0 4px 20px rgba(0, 0, 0, 0.05) !important;
+          transition: transform 0.2s ease, box-shadow 0.2s ease;
+          border: 1px solid var(--border);
+          color: var(--text-main) !important;
         }
         .small-box:hover {
-          transform: translateY(-5px) !important;
-          box-shadow: 0 12px 40px 0 rgba(0, 0, 0, 0.3) !important;
+          transform: translateY(-2px);
+          box-shadow: 0 8px 26px rgba(0, 0, 0, 0.08) !important;
         }
-        .small-box .inner h3, .small-box .inner p {
-          color: #ffffff !important;
-          text-shadow: 0 1px 2px rgba(0, 0, 0, 0.3) !important;
+        .small-box.bg-blue   { border-left: 5px solid #007AFF !important; }
+        .small-box.bg-green  { border-left: 5px solid #34C759 !important; }
+        .small-box.bg-purple { border-left: 5px solid #AF52DE !important; }
+        .small-box.bg-teal   { border-left: 5px solid #30B0C7 !important; }
+        .small-box .inner h3 {
+          color: #1D1D1F !important;
+          font-weight: 700;
+          font-variant-numeric: tabular-nums;
+          letter-spacing: -0.02em;
         }
-        
-        /* Typography & Readability Fix */
-        body, .content-wrapper, .wrapper, .box, h1, h2, h3, h4, h5, p, label, .control-label, .box-title, li, span {
-          color: #FFFFFF !important;
-          text-shadow: 1px 1px 3px rgba(0,0,0,0.5) !important;
+        .small-box .inner p {
+          color: #6E6E73 !important;
+          font-size: 13px;
+          font-weight: 500;
         }
-        
-        /* Form Inputs & Fields (Glassmorphic styling) */
-        .form-control, input, select, textarea {
-          background: rgba(255, 255, 255, 0.1) !important;
-          border: 1px solid rgba(255, 255, 255, 0.25) !important;
-          color: #ffffff !important;
-          border-radius: 8px !important;
+        .small-box .icon {
+          color: rgba(0, 0, 0, 0.07) !important;
         }
-        .form-control:focus, input:focus, select:focus {
-          background: rgba(255, 255, 255, 0.15) !important;
-          border-color: rgba(255, 255, 255, 0.5) !important;
-          box-shadow: 0 0 8px rgba(255, 255, 255, 0.2) !important;
-          color: #ffffff !important;
-        }
-        select option {
-          background-color: #1c2541 !important;
-          color: #ffffff !important;
-        }
-        
-        /* Selectize Input & Dropdown Styling (Glassmorphic) */
-        .selectize-input, .selectize-input.focus, .selectize-input.dropdown-active {
-          background: rgba(255, 255, 255, 0.1) !important;
-          border: 1px solid rgba(255, 255, 255, 0.25) !important;
-          color: #ffffff !important;
-          border-radius: 8px !important;
+
+        /* Form Controls */
+        .form-control, .selectize-input, input[type='number'], input[type='text'] {
+          background: #FFFFFF !important;
+          border: 1px solid #D1D1D6 !important;
+          color: var(--text-main) !important;
+          border-radius: var(--radius-md) !important;
           box-shadow: none !important;
         }
+        .form-control:focus, .selectize-input.focus {
+          border-color: var(--primary) !important;
+          box-shadow: 0 0 0 3px rgba(0, 122, 255, 0.18) !important;
+        }
         .selectize-dropdown {
-          background: #1c2541 !important;
-          border: 1px solid rgba(255, 255, 255, 0.15) !important;
-          border-radius: 8px !important;
+          background: #FFFFFF !important;
+          border: 1px solid #D1D1D6 !important;
+          border-radius: var(--radius-md) !important;
+          color: var(--text-main) !important;
+          box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12) !important;
           z-index: 10000 !important;
-          box-shadow: 0 8px 16px rgba(0, 0, 0, 0.3) !important;
         }
         .selectize-dropdown-content .option {
-          color: #e2e8f0 !important;
-          background: #1c2541 !important;
+          color: var(--text-main) !important;
           padding: 8px 12px !important;
         }
         .selectize-dropdown-content .option:hover, .selectize-dropdown-content .active {
-          background: rgba(255, 255, 255, 0.15) !important;
-          color: #ffffff !important;
+          background: rgba(0, 122, 255, 0.1) !important;
+          color: #007AFF !important;
         }
-        .selectize-control.single .selectize-input:after {
-          border-color: #ffffff transparent transparent transparent !important;
+        .control-label, .checkbox label, .radio label {
+          color: var(--text-main);
+          font-weight: 500;
         }
-        .selectize-control.single .selectize-input.dropdown-active:after {
-          border-color: transparent transparent #ffffff transparent !important;
-        }
-        
-        /* Button Styles (Glassmorphic) */
+
+        /* Buttons */
         .btn {
-          background: rgba(255, 255, 255, 0.15) !important;
-          border: 1px solid rgba(255, 255, 255, 0.25) !important;
-          color: #ffffff !important;
-          border-radius: 10px !important;
-          transition: all 0.2s !important;
+          border-radius: var(--radius-md) !important;
+          font-weight: 600;
+          transition: all 0.18s ease;
         }
-        .btn:hover {
-          background: rgba(255, 255, 255, 0.25) !important;
-          border-color: rgba(255, 255, 255, 0.4) !important;
-          color: #ffffff !important;
+        .btn-primary { background: #007AFF !important; border-color: #007AFF !important; color: #FFFFFF !important; }
+        .btn-primary:hover { background: #0066D6 !important; }
+        .btn-success { background: #28CD41 !important; border-color: #28CD41 !important; color: #FFFFFF !important; }
+        .btn-success:hover { background: #22B838 !important; }
+        .btn-info    { background: #32ADE6 !important; border-color: #32ADE6 !important; color: #FFFFFF !important; }
+        .btn-danger  { background: #FF3B30 !important; border-color: #FF3B30 !important; color: #FFFFFF !important; }
+        .btn-default { background: #F2F2F7 !important; border-color: #D1D1D6 !important; color: var(--text-main) !important; }
+
+        /* Standard HTML Tables */
+        .box-body table.table {
+          color: var(--text-main);
+          background: #FFFFFF;
+          border: 1px solid var(--border);
+          border-radius: var(--radius-md);
+          overflow: hidden;
         }
-        .btn-success {
-          background: rgba(40, 167, 69, 0.4) !important;
-          border-color: rgba(40, 167, 69, 0.5) !important;
+        .box-body table.table th {
+          background: #F5F5F7;
+          color: var(--text-main);
+          border-bottom: 1px solid var(--border) !important;
+          font-weight: 700;
         }
-        .btn-success:hover {
-          background: rgba(40, 167, 69, 0.6) !important;
+        .box-body table.table td {
+          border-top: 1px solid var(--border) !important;
+          font-variant-numeric: tabular-nums;
         }
-        .btn-danger {
-          background: rgba(220, 53, 69, 0.4) !important;
-          border-color: rgba(220, 53, 69, 0.5) !important;
+
+        /* DT Table Styling */
+        .dataTables_wrapper {
+          background: #FFFFFF;
+          border: 1px solid var(--border);
+          border-radius: 12px;
+          padding: 12px;
+          color: var(--text-main);
         }
-        .btn-danger:hover {
-          background: rgba(220, 53, 69, 0.6) !important;
-        }
-        .btn-info {
-          background: rgba(23, 162, 184, 0.4) !important;
-          border-color: rgba(23, 162, 184, 0.5) !important;
-        }
-        .btn-info:hover {
-          background: rgba(23, 162, 184, 0.6) !important;
-        }
-        .btn-primary {
-          background: rgba(0, 123, 255, 0.4) !important;
-          border-color: rgba(0, 123, 255, 0.5) !important;
-        }
-        .btn-primary:hover {
-          background: rgba(0, 123, 255, 0.6) !important;
-        }
-        
-        /* Callout & List Group Items */
-        .callout.callout-success {
-          background: rgba(40, 167, 69, 0.15) !important;
-          border: 1px solid rgba(40, 167, 69, 0.3) !important;
-          border-left-width: 5px !important;
-          color: #ffffff !important;
-          border-radius: 8px !important;
-        }
-        .list-group-item {
-          background: rgba(255, 255, 255, 0.05) !important;
-          border: 1px solid rgba(255, 255, 255, 0.1) !important;
-          color: #ffffff !important;
-        }
-        
-        /* DT Table Readability Fix */
-        .dataTables_wrapper, .dataTables_info, table.dataTable {
-          color: #000000 !important;
-          text-shadow: none !important;
-          background: rgba(255,255,255,0.9) !important;
-          border-radius: 10px;
-          padding: 10px;
-        }
-        table.dataTable tbody tr {
-          background-color: transparent !important;
+        table.dataTable {
+          color: var(--text-main) !important;
+          border-collapse: collapse !important;
         }
         table.dataTable tbody tr:hover {
-          background-color: rgba(0, 0, 0, 0.05) !important;
+          background-color: rgba(0, 122, 255, 0.06) !important;
         }
+        table.dataTable tbody tr.selected {
+          background-color: rgba(0, 122, 255, 0.14) !important;
+        }
+        .dataTables_wrapper .dataTables_info,
         .dataTables_wrapper .dataTables_paginate .paginate_button {
-          color: #000000 !important;
+          color: var(--text-muted) !important;
         }
         .dataTable td input {
-          background: rgba(255, 255, 255, 0.9) !important;
-          color: #000000 !important;
-          border: 1px solid rgba(0, 0, 0, 0.2) !important;
+          background: #FFFFFF !important;
+          color: var(--text-main) !important;
+          border: 1px solid var(--primary) !important;
+          padding: 3px 6px;
         }
-        .dataTables_wrapper label, .dataTables_wrapper span, .dataTables_wrapper th, .dataTables_wrapper td {
-          color: #000000 !important;
-          text-shadow: none !important;
+
+        /* Onboarding Cards */
+        .onboarding-card {
+          background: #FFFFFF;
+          border: 1px solid var(--border);
+          border-radius: 14px;
+          padding: 20px;
+          min-height: 205px;
+          box-shadow: 0 2px 12px rgba(0, 0, 0, 0.04);
+          transition: transform 0.2s ease, box-shadow 0.2s ease;
         }
-        
-        /* Alert Card Readability Fix */
-        .alert-card, .alert-card h1, .alert-card h2, .alert-card h3, .alert-card h4, .alert-card h5, .alert-card p, .alert-card td, .alert-card span, .alert-card th {
-          color: #1e293b !important;
-          text-shadow: none !important;
+        .onboarding-card:hover {
+          transform: translateY(-3px);
+          box-shadow: 0 8px 24px rgba(0, 0, 0, 0.08);
         }
-        
-        /* Modal Dialog Font Contrast Fix (Dark text on white background) */
-        .modal-dialog, .modal-content, .modal-header, .modal-body, .modal-footer,
-        .modal-content h1, .modal-content h2, .modal-content h3, .modal-content h4, .modal-content h5, 
-        .modal-content p, .modal-content li, .modal-content span, .modal-content td, .modal-content th, .modal-content div, .modal-title {
-          color: #0f172a !important;
-          text-shadow: none !important;
+        .onboarding-step-badge {
+          display: inline-block;
+          padding: 4px 10px;
+          border-radius: 999px;
+          font-size: 11px;
+          font-weight: 700;
+          background: rgba(0, 122, 255, 0.12);
+          color: #007AFF;
+          margin-bottom: 10px;
         }
-        
-        /* Onboarding Text Contrast Fix (Light/white text on dark background) */
-        .onboarding-container, .onboarding-container h3, .onboarding-container h4, .onboarding-container p, .onboarding-container li {
-          color: #ffffff !important;
-          text-shadow: 1px 1px 3px rgba(0,0,0,0.5) !important;
+
+        /* Modal */
+        .modal-content {
+          background: #FFFFFF !important;
+          border: 1px solid var(--border) !important;
+          border-radius: var(--radius-lg) !important;
+          color: var(--text-main) !important;
+          box-shadow: 0 20px 60px rgba(0, 0, 0, 0.18) !important;
         }
-        .onboarding-subtext {
-          color: #cbd5e1 !important;
-          text-shadow: 1px 1px 3px rgba(0,0,0,0.5) !important;
+        .modal-header {
+          border-bottom: 1px solid var(--border) !important;
         }
-        
-        /* Box & Tab Overflow Fix for Selectize Dropdowns */
-        .box {
-          position: relative;
-          z-index: 10;
+        .modal-footer {
+          border-top: 1px solid var(--border) !important;
+        }
+
+        /* Callout & List Group */
+        .callout.callout-success {
+          background: #EAF9EE !important;
+          border: 1px solid #A7E3B9 !important;
+          border-left: 5px solid #1E8E3E !important;
+          color: #1D1D1F !important;
+          border-radius: 10px !important;
+        }
+        .list-group-item-dark {
+          background: #FFFFFF !important;
+          border: 1px solid var(--border) !important;
+          color: var(--text-main) !important;
+          padding: 14px 16px;
+          margin-bottom: 10px;
+          border-radius: 12px !important;
+          box-shadow: 0 2px 8px rgba(0, 0, 0, 0.03);
+        }
+        .fallback-badge {
+          display: inline-block;
+          padding: 2px 8px;
+          border-radius: 999px;
+          font-size: 11px;
+          font-weight: 600;
+          background: #FFF4E5;
+          border: 1px solid #FF9500;
+          color: #B45309;
+          margin-left: 6px;
+        }
+
+        /* Overflow fix for selectize */
+        .box, .box-body, .nav-tabs-custom, .tab-content, .tab-pane {
           overflow: visible !important;
         }
-        .box-body, .nav-tabs-custom, .tab-content, .tab-pane {
-          overflow: visible !important;
-        }
-        /* Elevate z-index of the box when input dropdown is active */
         .box:focus-within {
           z-index: 50 !important;
         }
@@ -382,570 +708,583 @@ ui <- dashboardPage(
 # 2. LOGIKA PEMROSESAN (SERVER)
 # ==============================================================================
 server <- function(input, output, session) {
-  
-  v <- reactiveValues(data = NULL, original_backup = NULL, raw_data = NULL)
-  
-  # DITAMBAHKAN PENGAMAN: Tampilkan panduan secara otomatis saat aplikasi dibuka pertama kali
+
+  v <- reactiveValues(
+    data = NULL,
+    original_backup = NULL,
+    raw_data = NULL,
+    data_source_name = NULL,
+    na_count_initial = 0,
+    parse_warnings = character(0)
+  )
+
+  # Tampilkan panduan sekali saat sesi dimulai
   showModal(modalDialog(
     title = tags$div(
-      style = "display: flex; align-items: center;",
-      icon("info-circle", class = "text-info", style = "margin-right: 10px; font-size: 24px;"),
-      tags$h3("Panduan Mulai Cepat (Quick Start)", style = "margin: 0; font-weight: 700; color: #2c3e50;")
+      style = "display: flex; align-items: center; gap: 10px;",
+      icon("rocket", style = "color: #007AFF; font-size: 20px;"),
+      tags$span("Panduan Mulai Cepat (Quick Start)", style = "font-weight: 700; font-size: 18px;")
     ),
     easyClose = TRUE,
-    footer = modalButton("Saya Mengerti, Mulai!", icon = icon("check")),
+    footer = modalButton("Mulai Eksplorasi", icon = icon("check")),
     size = "m",
     HTML("
-      <div style='font-size: 15px; line-height: 1.6; color: #2c3e50;'>
-        <p>Halo! Selamat datang di <b>Dashboard Peramalan Runtun Waktu</b>. Berikut adalah langkah cepat untuk menganalisis data Anda:</p>
-        <hr style='margin: 10px 0;'>
-        <ol style='padding-left: 20px;'>
-          <li style='margin-bottom: 8px;'><b>1. Unggah File:</b> Klik tombol <i>'Browse...'</i> di sidebar kiri, lalu pilih file CSV atau Excel data Anda.</li>
-          <li style='margin-bottom: 8px;'><b>2. Konfigurasi Waktu:</b> Pilih Frekuensi Data (Bulanan, Mingguan, atau Tahunan) di sidebar kiri.</li>
-          <li style='margin-bottom: 8px;'><b>3. Edit & Analisis:</b> Data Anda akan dimuat secara otomatis. Anda bisa mengedit sel langsung di tabel atau mencoba simulasi krisis (shock).</li>
-          <li style='margin-bottom: 8px;'><b>4. Bandingkan Akurasi:</b> Sistem secara otomatis membandingkan metode (SES, DES, TES, ARIMA) dan merekomendasikan yang terbaik.</li>
-          <li style='margin-bottom: 8px;'><b>5. Proyeksi & Diagnostik:</b> Buka tab proyeksi untuk ramalan masa depan dan tab diagnostik untuk melihat kelayakan statistik sisaan.</li>
+      <div style='font-size: 14.5px; line-height: 1.65; color: #3A3A3C;'>
+        <p>Selamat datang di <b>Foresight Dashboard</b>. Ikuti alur kerja singkat berikut untuk menganalisis data runtun waktu Anda:</p>
+        <ol style='padding-left: 20px; margin-top: 10px;'>
+          <li style='margin-bottom: 8px;'><b>Unggah Data / Gunakan Contoh:</b> Unggah file CSV/Excel di sidebar kiri atau klik <i>Gunakan Data Contoh</i> untuk langsung mencoba.</li>
+          <li style='margin-bottom: 8px;'><b>Review & Eksplorasi:</b> Periksa kualitas data, uji stasioneritas (ADF Test), dan lihat dekomposisi tren serta musiman.</li>
+          <li style='margin-bottom: 8px;'><b>Evaluasi Model:</b> Bandingkan performa SES, DES, TES, dan ARIMA/SARIMA pada data testing (MAPE, RMSE, AIC, BIC).</li>
+          <li style='margin-bottom: 8px;'><b>Proyeksi & Perencanaan Target:</b> Lihat ramalan masa depan beserta interval kepercayaan 80%/95% dan simulasi <i>Goal Seeking</i>.</li>
+          <li style='margin-bottom: 8px;'><b>Diagnostik Residual:</b> Pastikan sisaan model bebas autokorelasi melalui grafik ACF/PACF dan uji Ljung-Box.</li>
         </ol>
-        <p style='margin-top: 15px; font-size: 13px; color: #666;'>💡 Tips: Klik tombol <b>Panduan Penggunaan</b> di sidebar kiri kapan saja untuk membuka panduan ini kembali.</p>
       </div>
     ")
   ))
-  
-  # DITAMBAHKAN PENGAMAN: Render UI dinamis (Onboarding Guide jika data kosong, TabBox utama jika terisi)
+
+  # Tombol Muat Data Contoh
+  observeEvent(c(input$btn_load_sample, input$btn_load_sample_hero), {
+    # Pastikan hanya terpicu saat salah satu tombol diklik (> 0)
+    c1 <- if (is.null(input$btn_load_sample)) 0 else input$btn_load_sample
+    c2 <- if (is.null(input$btn_load_sample_hero)) 0 else input$btn_load_sample_hero
+    req(c1 + c2 > 0)
+
+    df_sample <- create_sample_dataset()
+    v$data <- df_sample
+    v$original_backup <- df_sample
+    v$raw_data <- df_sample
+    v$data_source_name <- "Data Contoh Bawaan (2023–2025)"
+    v$na_count_initial <- 0
+    v$parse_warnings <- character(0)
+    updateSelectInput(session, "freq_choice", selected = "12")
+    showNotification("Data contoh (36 bulan) berhasil dimuat!", type = "message")
+  }, ignoreInit = TRUE)
+
+  # Render UI Utama (Onboarding vs Dashboard Tabs)
   output$main_content_ui <- renderUI({
     if (is.null(v$data)) {
       fluidRow(
-        box(title = "Selamat Datang di Dashboard Peramalan Runtun Waktu", width = 12, status = "primary", solidHeader = TRUE,
-            div(style = "padding: 20px; font-size: 16px; line-height: 1.8;", class = "onboarding-container",
-                h3("Panduan Mulai Cepat untuk Pengguna Awam 🚀", style = "font-weight: 700; margin-top: 0; color: #ffffff !important;"),
-                p("Dashboard ini dirancang untuk mempermudah Anda menganalisis dan memproyeksikan data runtun waktu (time series) secara otomatis menggunakan metode statistik tingkat lanjut."),
-                hr(style = "border-top: 1px solid rgba(255,255,255,0.15);"),
-                fluidRow(
-                  column(4,
-                         div(style = "background: rgba(0, 123, 255, 0.15); padding: 20px; border-radius: 12px; border: 1px solid rgba(0, 123, 255, 0.35); height: 260px;",
-                             h4("1. Pilih & Unggah Data 📂", style = "font-weight: 600; color: #ffffff !important; margin-top: 0;"),
-                             p(HTML("Klik tombol <b>Browse...</b> di sidebar kiri.")),
-                             p("Unggah file data Anda (CSV/Excel). Pastikan file memiliki kolom Tahun, Bulan, dan data angka variabel Anda.", style = "font-size: 13px; color: #cbd5e1 !important;", class = "onboarding-subtext")
-                         )
-                  ),
-                  column(4,
-                         div(style = "background: rgba(40, 167, 69, 0.15); padding: 20px; border-radius: 12px; border: 1px solid rgba(40, 167, 69, 0.35); height: 260px;",
-                             h4("2. Analisis & Simulasi 📊", style = "font-weight: 600; color: #ffffff !important; margin-top: 0;"),
-                             p(HTML("Gunakan <b>Data Editor</b> untuk melihat data Anda, mengedit sel, atau menambahkan baris baru secara dinamis.")),
-                             p("Anda juga dapat menyimulasikan dampak shock krisis (skenario ekstrim) pada data terbaru.", style = "font-size: 13px; color: #cbd5e1 !important;", class = "onboarding-subtext")
-                         )
-                  ),
-                  column(4,
-                         div(style = "background: rgba(23, 162, 184, 0.15); padding: 20px; border-radius: 12px; border: 1px solid rgba(23, 162, 184, 0.35); height: 260px;",
-                             h4("3. Lihat Hasil Peramalan 🏆", style = "font-weight: 600; color: #ffffff !important; margin-top: 0;"),
-                             p(HTML("Buka tab <b>Komparasi Akurasi</b> untuk melihat metode terbaik dengan galat terkecil.")),
-                             p(HTML("Lihat grafik proyeksi masa depan di tab <b>Proyeksi Masa Depan</b> dan uji kelayakan di tab <b>Diagnostik Sisaan</b>."), style = "font-size: 13px; color: #cbd5e1 !important;", class = "onboarding-subtext")
-                         )
-                  )
-                ),
-                br(),
-                h4("💡 Tips Penting:", style = "font-weight: 700; margin-top: 10px; color: #ffffff !important;"),
-                tags$ul(style = "color: #ffffff !important;",
-                  tags$li("Frekuensi data bawaan diset ke Bulanan (12). Anda dapat menggantinya ke Mingguan atau Tahunan di sidebar kiri sesuai jenis data Anda."),
-                  tags$li("Aktifkan 'Bersihkan Outlier Otomatis' jika data Anda memiliki lonjakan ekstrem yang tidak wajar."),
-                  tags$li("Klik tombol 'Panduan Penggunaan' di sidebar kiri kapan saja jika Anda membutuhkan penjelasan lebih detail.")
-                )
+        box(
+          title = tags$span(icon("compass"), " Selamat Datang di Foresight Time Series Dashboard"),
+          width = 12, status = "primary", solidHeader = FALSE,
+          div(
+            style = "padding: 10px 6px;",
+            h3("Platform Analisis & Peramalan Runtun Waktu Interaktif",
+               style = "font-weight: 800; margin-top: 0; color: #1D1D1F;"),
+            p("Unggah data historis Anda (CSV/Excel) atau muat data contoh untuk membandingkan metode statistik secara otomatis.",
+              style = "color: #48484A; font-size: 15px; margin-bottom: 18px;"),
+            actionButton("btn_load_sample_hero", "Coba Sekarang dengan Data Contoh",
+                         icon = icon("play-circle"), class = "btn-primary",
+                         style = "padding: 10px 20px; font-size: 14px; margin-bottom: 22px;"),
+            fluidRow(
+              column(4,
+                     div(class = "onboarding-card",
+                         span(class = "onboarding-step-badge", "LANGKAH 1"),
+                         h4(icon("file-upload"), " Unggah & Validasi Data", style = "font-weight: 700; color: #1D1D1F;"),
+                         p("Mendukung format CSV (koma/titik-koma) dan Excel (.xlsx/.xls) baik layout vertikal maupun tabel horizontal.",
+                           style = "color: #48484A; font-size: 13.5px; line-height: 1.6;")
+                     )
+              ),
+              column(4,
+                     div(class = "onboarding-card",
+                         span(class = "onboarding-step-badge", "LANGKAH 2"),
+                         h4(icon("cogs"), " Eksplorasi & Benchmarking", style = "font-weight: 700; color: #1D1D1F;"),
+                         p("Uji stasioneritas (ADF), bedah pola tren-musiman (STL), dan bandingkan SES, DES, TES, serta ARIMA/SARIMA.",
+                           style = "color: #48484A; font-size: 13.5px; line-height: 1.6;")
+                     )
+              ),
+              column(4,
+                     div(class = "onboarding-card",
+                         span(class = "onboarding-step-badge", "LANGKAH 3"),
+                         h4(icon("chart-area"), " Proyeksi & Diagnostik", style = "font-weight: 700; color: #1D1D1F;"),
+                         p("Dapatkan proyeksi masa depan dengan pita kepercayaan 80%/95%, simulasi target, dan uji Ljung-Box.",
+                           style = "color: #48484A; font-size: 13.5px; line-height: 1.6;")
+                     )
+              )
             )
+          )
         )
       )
     } else {
-      # Render the main tabBox
-      tabBox(width = 12,
-             tabPanel("Data Editor & Data Splitting",
-                      fluidRow(
-                        valueBoxOutput("total_rows_box", width = 4),
-                        valueBoxOutput("year_range_box", width = 4),
-                        valueBoxOutput("avg_value_box", width = 4)
-                      ),
-                      br(),
-                      fluidRow(
-                        box(title = "Preview Data yang di Input (Klik 2x pada sel untuk edit)", width = 7, status = "primary", solidHeader = TRUE, collapsible = TRUE,
-                            DTOutput("table_clean"),
-                            br(),
-                            actionButton("btn_add", "Tambah Baris Baru", icon = icon("plus"), class = "btn-success"),
-                            downloadButton("download_data", "Download Data CSV", class = "btn-info"),
-                            actionButton("reset_data", "Reset Data ke Awal", icon = icon("refresh"), class = "btn-danger"),
-                            actionButton("btn_del", "Hapus Baris Terpilih", icon = icon("trash"), class = "btn-danger"),
-                            bsTooltip("download_data", "Unduh tabel data yang saat ini aktif ke format berkas CSV.", placement = "top", trigger = "hover"),
-                            bsTooltip("reset_data", "Mengembalikan data ke kondisi awal hasil unggahan pertama kali.", placement = "top", trigger = "hover")),
-                        
-                        box(title = "Simulasi Shock Analysis (Skenario Krisis/Lonjakan)", width = 5, status = "danger", solidHeader = TRUE, collapsible = TRUE,
-                            p("Simulasikan dampak kejadian luar biasa pada data historis terakhir."),
-                            numericInput("shock_val", "Besaran Shock (Bisa negatif untuk penurunan):", value = -15000),
-                            uiOutput("shock_context"),
-                            numericInput("shock_duration", "Durasi Efek Shock (Bulan):", value = 3, min = 1),
-                            actionButton("btn_shock", "Terapkan Efek Shock ke Data", icon = icon("bolt"), class = "btn-danger"),
-                            actionButton("btn_reset_shock", "Reset ke Data Asli", icon = icon("undo"), class = "btn-default"))
-                      ),
-                      fluidRow(
-                        box(title = "Uji Stasioneritas Data Terkini (ADF Test)", width = 12, status = "warning",
-                            radioButtons("plot_diff_choice", "Tampilkan Grafik Stasioneritas:",
-                                         choices = c("Data Terkini (d=0)" = 0, "Differencing 1 (d=1)" = 1, "Differencing 2 (d=2)" = 2), inline = TRUE),
-                            withSpinner(plotOutput("preview_diff_plot"), type = 8, color = "#3c8dbc"),
-                            uiOutput("adf_preview_test"))
-                      )),
-             
-             tabPanel("Dekomposisi Runtun Waktu",
-                      fluidRow(
-                        box(title = "Pembedahan Komponen (Trend, Musiman, & Acak)", width = 12, status = "primary", solidHeader = TRUE,
-                            withSpinner(plotOutput("decomp_plot"), type = 8, color = "#3c8dbc"),
-                            p("Grafik di atas memecah data aktual Anda menjadi Tren jangka panjang, Pola Musiman tahunan, dan Sisaan/Acak."))
-                      )),
-             
-             tabPanel("Komparasi Akurasi (Train vs Test Split)",
-                      tags$div(style = "padding: 15px 15px 5px 15px;",
-                               fluidRow(
-                                 uiOutput("kpi_cards")
-                               )
-                      ),
-                      br(),
-                      fluidRow(
-                        box(title = "Tabel Akurasi Komparatif & Perbandingan Visual (Diuji pada Data Testing)", width = 12, status = "success", solidHeader = TRUE,
-                            fluidRow(
-                              column(width = 5,
-                                     tableOutput("accuracy_table"),
-                                     br(),
-                                     downloadButton("download_forecast", "Download Angka Hasil Ramalan (CSV)", class = "btn-primary"),
-                                     bsTooltip("download_forecast", "Unduh tabel perbandingan data aktual dan proyeksi hasil ramalan model ke format CSV.", placement = "top", trigger = "hover"),
-                                     p(tags$i(style = "margin-top: 15px; display: block; font-size: 12px;", "*Catatan: Evaluasi akurasi di bawah ini menggunakan data Testing untuk menghindari bias/overfitting."))
-                              ),
-                              column(width = 7,
-                                     withSpinner(plotlyOutput("accuracy_bar_plot", height = "280px"), type = 8, color = "#3c8dbc")
-                              )
-                            )
-                        )
-                      ),
-                      fluidRow(
-                        box(title = "Rekomendasi & Kesimpulan Metode Terbaik", width = 12, status = "success", solidHeader = TRUE,
-                            htmlOutput("kesimpulan_global"))
-                      ),
-                      fluidRow(
-                        box(title = "Grafik Validasi Model (Data Historis vs Hasil Ramalan vs Data Testing)", width = 12, status = "info", solidHeader = TRUE,
-                            withSpinner(plotlyOutput("comparison_plot", height = "500px"), type = 8, color = "#3c8dbc"))
-                      ),
-                      fluidRow(
-                        box(title = "Interpretasi Kelayakan Akademik Setiap Metode", width = 12, status = "info", solidHeader = TRUE,
-                            htmlOutput("kesimpulan_individual"))
-                      ),
-                      fluidRow(
-                        box(title = "Kriteria Informasi Seleksi Model (AIC / BIC untuk Akademik)", width = 12, status = "primary", solidHeader = TRUE,
-                            tableOutput("model_info_table"),
-                            p(tags$i(style = "margin-top: 10px; display: block; font-size: 12px;", 
-                                     "*Keterangan: AIC (Akaike Information Criterion) dan BIC (Bayesian Information Criterion) digunakan untuk penentuan kelayakan model secara formal. Model dengan nilai AIC/BIC terkecil dinilai paling optimal secara statistik.")))
-                      )
-             ),
-             
-             tabPanel("Proyeksi Masa Depan",
-                      fluidRow(
-                        box(title = "Proyeksi Horizon ke Depan (Menggunakan Seluruh Data)", width = 12, status = "primary", solidHeader = TRUE,
-                            withSpinner(plotlyOutput("future_plot", height = "500px"), type = 8, color = "#3c8dbc"),
-                            p("Grafik di atas memproyeksikan data ke depan menggunakan seluruh baris data historis yang tersedia (data training + testing disatukan)."),
-                            p("Pita transparan di sekitar garis ramalan menunjukkan interval kepercayaan (80% dan 95%) untuk model terbaik, memberikan gambaran ketidakpastian statistik di masa depan.")
-                        )
-                      ),
-                      fluidRow(
-                        box(title = "Tabel Angka Hasil Proyeksi Masa Depan (Klik double untuk memantau sel)", width = 12, status = "success", solidHeader = TRUE,
-                            DTOutput("future_table"),
-                            br(),
-                            downloadButton("download_future_csv", "Download Tabel Proyeksi (CSV)", class = "btn-success"),
-                            bsTooltip("download_future_csv", "Unduh tabel hasil proyeksi masa depan beserta interval kepercayaan ke format CSV.", placement = "top", trigger = "hover")
-                        )
-                      ),
-                      fluidRow(
-                        box(title = "Simulator Target & Perencanaan Pertumbuhan (Goal Seeking & Growth Planner)", width = 12, status = "warning", solidHeader = TRUE, collapsible = TRUE,
-                            p("Fitur Premium: Tentukan target pencapaian Anda di masa depan untuk menghitung laju pertumbuhan yang diperlukan secara otomatis, mengevaluasi kelayakannya secara statistik berdasarkan volatilitas historis, dan membandingkannya dengan proyeksi model terbaik."),
-                            fluidRow(
-                              column(4,
-                                     uiOutput("goal_seeking_inputs")
-                              ),
-                              column(8,
-                                     uiOutput("goal_seeking_results")
-                              )
-                            )
-                        )
-                      )
-             ),
-             
-             tabPanel("Diagnostik Sisaan (Residuals)",
-                      fluidRow(
-                        box(title = "Pilih Model untuk Diagnostik", width = 12, status = "warning", solidHeader = TRUE,
-                            selectInput("diag_model_choice", "Pilih Model yang Ingin Dianalisis Sisaannya:",
-                                        choices = c("SES" = "SES", "DES (Holt's)" = "DES", "TES (Holt-Winters)" = "TES", "ARIMA / SARIMA" = "ARIMA"))
-                        )
-                      ),
-                      fluidRow(
-                        box(title = "Grafik Autokorelasi Sisaan (ACF & PACF)", width = 12, status = "primary", solidHeader = TRUE,
-                            fluidRow(
-                              column(6, withSpinner(plotOutput("acf_plot"), type = 8, color = "#3c8dbc")),
-                              column(6, withSpinner(plotOutput("pacf_plot"), type = 8, color = "#3c8dbc"))
-                            ),
-                            p("ACF (Autocorrelation Function) dan PACF (Partial Autocorrelation Function) membantu mendeteksi apakah masih ada pola informasi yang tertinggal di dalam sisaan (residual). Batas garis biru putus-putus menunjukkan batas signifikansi 5%.")
-                        )
-                      ),
-                      fluidRow(
-                        box(title = "Uji Formal Asumsi Independensi (Ljung-Box Test)", width = 12, status = "info", solidHeader = TRUE,
-                            uiOutput("ljung_box_result")
-                        )
-                      )
-             )
+      tabBox(
+        width = 12,
+        tabPanel(
+          title = tags$span(icon("table"), " Data & Eksplorasi"),
+          uiOutput("data_quality_banner"),
+          fluidRow(
+            valueBoxOutput("total_rows_box", width = 4),
+            valueBoxOutput("year_range_box", width = 4),
+            valueBoxOutput("avg_value_box", width = 4)
+          ),
+          fluidRow(
+            box(
+              title = "Editor Data (Klik 2x pada sel untuk mengedit)", width = 7,
+              status = "primary", collapsible = TRUE,
+              DTOutput("table_clean"),
+              br(),
+              div(
+                style = "display: flex; flex-wrap: wrap; gap: 8px;",
+                actionButton("btn_add", "Tambah Baris", icon = icon("plus"), class = "btn-success"),
+                actionButton("btn_del", "Hapus Terpilih", icon = icon("trash"), class = "btn-danger"),
+                actionButton("reset_data", "Reset ke Awal", icon = icon("sync"), class = "btn-default"),
+                downloadButton("download_data", "Unduh CSV", class = "btn-info")
+              ),
+              bsTooltip("download_data", "Unduh tabel data yang saat ini aktif ke berkas CSV.", placement = "top", trigger = "hover"),
+              bsTooltip("reset_data", "Mengembalikan data ke kondisi awal unggahan pertama kali.", placement = "top", trigger = "hover")
+            ),
+            box(
+              title = "Simulasi Shock Analysis (Skenario Krisis/Lonjakan)", width = 5,
+              status = "danger", collapsible = TRUE,
+              p("Simulasikan dampak kejadian luar biasa pada periode historis terakhir.", style = "color: #48484A;"),
+              numericInput("shock_val", "Besaran Shock (negatif untuk penurunan):", value = -2000),
+              uiOutput("shock_context"),
+              numericInput("shock_duration", "Durasi Efek Shock (Periode):", value = 3, min = 1),
+              div(
+                style = "display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px;",
+                actionButton("btn_shock", "Terapkan Efek Shock", icon = icon("bolt"), class = "btn-danger"),
+                actionButton("btn_reset_shock", "Kembalikan Data Asli", icon = icon("undo"), class = "btn-default")
+              )
+            )
+          ),
+          fluidRow(
+            box(
+              title = "Uji Stasioneritas Data Terkini (ADF Test)", width = 12, status = "warning",
+              radioButtons("plot_diff_choice", "Tampilkan Grafik Stasioneritas:",
+                           choices = c("Data Terkini (d=0)" = 0, "Differencing 1 (d=1)" = 1, "Differencing 2 (d=2)" = 2),
+                           inline = TRUE),
+              withSpinner(plotOutput("preview_diff_plot", height = "320px"), type = 8, color = "#007AFF"),
+              uiOutput("adf_preview_test")
+            )
+          )
+        ),
+
+        tabPanel(
+          title = tags$span(icon("layer-group"), " Dekomposisi"),
+          fluidRow(
+            box(
+              title = "Pembedahan Komponen STL (Trend, Musiman, & Sisaan)", width = 12, status = "primary",
+              withSpinner(plotOutput("decomp_plot", height = "480px"), type = 8, color = "#007AFF"),
+              p("Grafik di atas memecah data aktual menjadi Tren jangka panjang, Pola Musiman periodik, dan komponen Sisaan/Acak.",
+                style = "color: #48484A; margin-top: 10px;")
+            )
+          )
+        ),
+
+        tabPanel(
+          title = tags$span(icon("balance-scale"), " Evaluasi Model"),
+          uiOutput("kpi_cards"),
+          br(),
+          fluidRow(
+            box(
+              title = "Tabel Akurasi Komparatif & Grafik MAPE (Data Testing)", width = 12, status = "success",
+              fluidRow(
+                column(width = 6,
+                       tableOutput("accuracy_table"),
+                       br(),
+                       downloadButton("download_forecast", "Unduh Hasil Validasi (CSV)", class = "btn-primary"),
+                       bsTooltip("download_forecast", "Unduh tabel perbandingan data aktual dan ramalan model pada data testing.", placement = "top", trigger = "hover"),
+                       p(tags$i("*Evaluasi akurasi dihitung pada data Testing untuk menghindari overfitting.",
+                                style = "margin-top: 12px; display: block; font-size: 12px; color: #6E6E73;"))
+                ),
+                column(width = 6,
+                       withSpinner(plotlyOutput("accuracy_bar_plot", height = "290px"), type = 8, color = "#007AFF")
+                )
+              )
+            )
+          ),
+          fluidRow(
+            box(
+              title = "Rekomendasi & Kesimpulan Metode Terbaik", width = 12, status = "success",
+              htmlOutput("kesimpulan_global")
+            )
+          ),
+          fluidRow(
+            box(
+              title = "Grafik Validasi Model (Training vs Testing vs Ramalan)", width = 12, status = "info",
+              withSpinner(plotlyOutput("comparison_plot", height = "500px"), type = 8, color = "#007AFF")
+            )
+          ),
+          fluidRow(
+            box(
+              title = "Interpretasi Kelayakan Setiap Metode", width = 12, status = "info",
+              htmlOutput("kesimpulan_individual")
+            )
+          ),
+          fluidRow(
+            box(
+              title = "Kriteria Informasi Seleksi Model (AIC / BIC / Log-Likelihood)", width = 12, status = "primary",
+              tableOutput("model_info_table"),
+              p(tags$i("*Model dengan nilai AIC dan BIC terkecil dinilai paling optimal secara parsimoni statistik.",
+                       style = "margin-top: 8px; display: block; font-size: 12px; color: #6E6E73;"))
+            )
+          )
+        ),
+
+        tabPanel(
+          title = tags$span(icon("chart-line"), " Proyeksi & Target"),
+          fluidRow(
+            box(
+              title = "Proyeksi Horizon ke Depan (Seluruh Data Historis)", width = 12, status = "primary",
+              withSpinner(plotlyOutput("future_plot", height = "520px"), type = 8, color = "#007AFF"),
+              p("Pita transparan di sekitar garis ramalan menunjukkan interval kepercayaan 80% dan 95% untuk model terbaik.",
+                style = "color: #48484A; margin-top: 10px;")
+            )
+          ),
+          fluidRow(
+            box(
+              title = "Tabel Angka Proyeksi Masa Depan", width = 12, status = "success",
+              DTOutput("future_table"),
+              br(),
+              downloadButton("download_future_csv", "Unduh Tabel Proyeksi (CSV)", class = "btn-success"),
+              bsTooltip("download_future_csv", "Unduh tabel proyeksi masa depan beserta interval kepercayaan ke format CSV.", placement = "top", trigger = "hover")
+            )
+          ),
+          fluidRow(
+            box(
+              title = "Simulator Target & Perencanaan Pertumbuhan (Goal Seeking)", width = 12, status = "warning", collapsible = TRUE,
+              p("Tentukan target pencapaian di masa depan untuk menghitung laju pertumbuhan yang diperlukan serta probabilitas pencapaiannya berdasarkan model terbaik.",
+                style = "color: #48484A;"),
+              fluidRow(
+                column(4, uiOutput("goal_seeking_inputs")),
+                column(8, uiOutput("goal_seeking_results"))
+              )
+            )
+          )
+        ),
+
+        tabPanel(
+          title = tags$span(icon("stethoscope"), " Diagnostik Residual"),
+          fluidRow(
+            box(
+              title = "Pilih Model untuk Diagnostik Sisaan", width = 12, status = "warning",
+              selectInput("diag_model_choice", "Model yang Dianalisis Sisaannya:",
+                          choices = c("SES" = "SES", "DES (Holt's)" = "DES", "TES (Holt-Winters)" = "TES", "ARIMA / SARIMA" = "ARIMA"))
+            )
+          ),
+          fluidRow(
+            box(
+              title = "Grafik Autokorelasi Sisaan (ACF & PACF)", width = 12, status = "primary",
+              fluidRow(
+                column(6, withSpinner(plotOutput("acf_plot", height = "340px"), type = 8, color = "#007AFF")),
+                column(6, withSpinner(plotOutput("pacf_plot", height = "340px"), type = 8, color = "#007AFF"))
+              ),
+              p("Batas garis biru putus-putus menunjukkan batas signifikansi 5%. Batang yang tetap berada di dalam batas menandakan tidak ada pola autokorelasi tersisa.",
+                style = "color: #48484A; margin-top: 10px;")
+            )
+          ),
+          fluidRow(
+            box(
+              title = "Uji Formal Asumsi Independensi (Ljung-Box Test)", width = 12, status = "info",
+              uiOutput("ljung_box_result")
+            )
+          )
+        )
       )
     }
   })
-  
-  # Pipeline Parsing Universal (Otomatis Merapikan Header & Nama Negara ke Kolom Atas)
+
+  # ============================================================================
+  # PIPELINE PARSING UNIVERSAL (AMAN UNTUK DESIMAL, NEGATIF, DAN NA)
+  # ============================================================================
   observeEvent(input$file, {
-    req(input$file) # DITAMBAHKAN PENGAMAN: Pastikan file tidak NULL
-    
+    req(input$file)
+
     tryCatch({
-      ext <- tools::file_ext(input$file$name)
-      
-      if (isTRUE(ext == "csv")) { # DITAMBAHKAN PENGAMAN: Cek kondisi isTRUE
-        first_line <- readLines(input$file$datapath, n = 1)
-        # DITAMBAHKAN PENGAMAN: Cek kevalidan first_line dan grepl
-        sep_char <- if(!is.na(first_line) && length(first_line) > 0 && isTRUE(grepl(";", first_line))) ";" else ","
+      ext <- tolower(tools::file_ext(input$file$name))
+
+      if (ext == "csv") {
+        first_line <- readLines(input$file$datapath, n = 1, warn = FALSE)
+        sep_char <- if (length(first_line) > 0 && !is.na(first_line) && grepl(";", first_line)) ";" else ","
         raw <- read.csv(input$file$datapath, sep = sep_char, header = FALSE, stringsAsFactors = FALSE)
-      } else if (isTRUE(ext %in% c("xlsx", "xls"))) { # DITAMBAHKAN PENGAMAN: Cek kondisi isTRUE
+      } else if (ext %in% c("xlsx", "xls")) {
         raw <- as.data.frame(read_excel(input$file$datapath, col_names = FALSE))
       } else {
         showNotification("Format file tidak didukung! Gunakan CSV atau Excel.", type = "error")
         return(NULL)
       }
-      
-      # DITAMBAHKAN PENGAMAN: Cek dimensi data masukan
-      if (is.null(raw) || isTRUE(nrow(raw) == 0) || isTRUE(ncol(raw) == 0)) {
-        showNotification("Berkas kosong atau tidak memiliki data.", type = "error")
+
+      if (is.null(raw) || nrow(raw) == 0 || ncol(raw) < 2) {
+        showNotification("Berkas kosong atau jumlah kolom tidak mencukupi.", type = "error")
         return(NULL)
       }
-      
-      months_indo <- c("Januari", "Februari", "Maret", "April", "Mei", "Juni", 
-                       "Juli", "Agustus", "September", "Oktober", "November", "Desember")
-      
-      # Deteksi letak baris nama bulan
+
       layout_type <- "vertical"
       horizontal_row_idx <- NULL
-      
       for (i in 1:min(10, nrow(raw))) {
-        row_vals <- as.character(raw[i, ])
-        # DITAMBAHKAN PENGAMAN: Pengecekan %in% dengan na.rm
-        if (sum(row_vals %in% months_indo, na.rm = TRUE) > 3) {
+        row_vals <- trimws(as.character(raw[i, ]))
+        if (sum(row_vals %in% MONTHS_ID, na.rm = TRUE) > 3) {
           layout_type <- "horizontal"
           horizontal_row_idx <- i
           break
         }
       }
-      
-      if (isTRUE(layout_type == "horizontal")) { # DITAMBAHKAN PENGAMAN: Cek kondisi isTRUE
-        # Logika Parsing Data Horizontal (1 Tahun & Banyak Tahun)
-        req(horizontal_row_idx) # DITAMBAHKAN PENGAMAN: Pastikan index horizontal terdeteksi
-        month_row <- as.character(raw[horizontal_row_idx, ])
-        valid_time_cols <- which(month_row %in% months_indo)
-        
-        # DITAMBAHKAN PENGAMAN: Validasi keberadaan kolom bulan
+
+      warnings_list <- character(0)
+
+      if (layout_type == "horizontal") {
+        req(horizontal_row_idx)
+        month_row <- trimws(as.character(raw[horizontal_row_idx, ]))
+        valid_time_cols <- which(month_row %in% MONTHS_ID)
+
         if (length(valid_time_cols) == 0) {
           stop("Tidak menemukan nama bulan Bahasa Indonesia di baris horizontal.")
         }
-        
-        year_row_idx <- horizontal_row_idx - 1
+
+        year_row_idx <- max(1, horizontal_row_idx - 1)
         year_row <- as.character(raw[year_row_idx, ])
-        
-        base_year <- "2025"
+
+        base_year <- format(Sys.Date(), "%Y")
+        found_year <- FALSE
         for (r in 1:horizontal_row_idx) {
           for (c in 1:ncol(raw)) {
             cell_val <- as.character(raw[r, c])
-            if (!is.na(cell_val)) { # DITAMBAHKAN PENGAMAN: Lindungi NA
+            if (!is.na(cell_val)) {
               cell_clean <- gsub("[^0-9]", "", cell_val)
-              if (isTRUE(nchar(cell_clean) == 4)) { base_year <- cell_clean; break }
+              if (nchar(cell_clean) == 4) {
+                base_year <- cell_clean
+                found_year <- TRUE
+                break
+              }
             }
           }
+          if (found_year) break
         }
-        
+        if (!found_year) {
+          warnings_list <- c(warnings_list, paste("Tahun tidak ditemukan di header; menggunakan default", base_year))
+        }
+
         calculated_years <- rep(base_year, length(year_row))
         current_running_year <- base_year
-        for (c_idx in 1:length(year_row)) {
+        for (c_idx in seq_along(year_row)) {
           cell_val <- year_row[c_idx]
-          if (!is.na(cell_val)) { # DITAMBAHKAN PENGAMAN: Lindungi NA
+          if (!is.na(cell_val)) {
             cell_clean <- gsub("[^0-9]", "", cell_val)
-            if (isTRUE(nchar(cell_clean) == 4)) { current_running_year <- cell_clean }
+            if (nchar(cell_clean) == 4) current_running_year <- cell_clean
           }
           calculated_years[c_idx] <- current_running_year
         }
-        
-        cat_names <- c()
-        for (r_idx in (horizontal_row_idx + 1):nrow(raw)) {
-          cat_name <- trimws(as.character(raw[r_idx, 1]))
-          # DITAMBAHKAN PENGAMAN: Validasi panjang & NA pada cat_name
-          if (!is.na(cat_name) && length(cat_name) > 0 && cat_name != "" && 
-              !isTRUE(grepl("TOTAL", toupper(cat_name))) && !isTRUE(grepl("SUMBER", toupper(cat_name)))) {
-            cat_names <- c(cat_names, cat_name)
-          }
-        }
-        cat_names <- unique(cat_names)
-        
-        # DITAMBAHKAN PENGAMAN: Proteksi nama kategori kosong
-        if (length(cat_names) == 0) {
-          stop("Tidak mendeteksi nama variabel/kelompok pada kolom pertama.")
-        }
-        
-        # Buat dataframe penampung dengan nama kolom
-        df_final <- data.frame(matrix(0, nrow = length(valid_time_cols), ncol = (2 + length(cat_names))), check.names = FALSE)
-        colnames(df_final) <- c("Tahun", "Bulan", cat_names)
-        
-        for (i in 1:length(valid_time_cols)) {
-          m_idx <- valid_time_cols[i]
-          df_final[i, "Tahun"] <- as.character(calculated_years[m_idx])
-          df_final[i, "Bulan"] <- as.character(month_row[m_idx])
-          
+
+        cat_names <- character(0)
+        if (horizontal_row_idx < nrow(raw)) {
           for (r_idx in (horizontal_row_idx + 1):nrow(raw)) {
             cat_name <- trimws(as.character(raw[r_idx, 1]))
-            if (!is.na(cat_name) && isTRUE(cat_name %in% cat_names)) { # DITAMBAHKAN PENGAMAN
-              val_raw <- as.character(raw[r_idx, m_idx])
-              val_clean <- as.numeric(gsub("[^0-9]", "", val_raw))
-              # DITAMBAHKAN PENGAMAN: Sanitasi NA ke angka 0
-              if (is.na(val_clean)) val_clean <- 0
-              df_final[i, cat_name] <- val_clean
+            if (!is.na(cat_name) && cat_name != "" &&
+                !grepl("TOTAL", toupper(cat_name)) && !grepl("SUMBER", toupper(cat_name))) {
+              cat_names <- c(cat_names, cat_name)
             }
           }
         }
-        
-        month_order <- match(df_final$Bulan, months_indo)
+        cat_names <- unique(cat_names)
+        if (length(cat_names) == 0) {
+          stop("Tidak mendeteksi nama variabel/kelompok pada kolom pertama.")
+        }
+
+        df_final <- data.frame(matrix(NA_real_, nrow = length(valid_time_cols), ncol = (2 + length(cat_names))), check.names = FALSE)
+        colnames(df_final) <- c("Tahun", "Bulan", cat_names)
+        df_final$Tahun <- as.character(df_final$Tahun)
+        df_final$Bulan <- as.character(df_final$Bulan)
+
+        for (i in seq_along(valid_time_cols)) {
+          m_idx <- valid_time_cols[i]
+          df_final[i, "Tahun"] <- as.character(calculated_years[m_idx])
+          df_final[i, "Bulan"] <- as.character(month_row[m_idx])
+
+          for (r_idx in (horizontal_row_idx + 1):nrow(raw)) {
+            cat_name <- trimws(as.character(raw[r_idx, 1]))
+            if (!is.na(cat_name) && cat_name %in% cat_names) {
+              df_final[i, cat_name] <- parse_number_id(raw[r_idx, m_idx])
+            }
+          }
+        }
+
+        month_order <- match(df_final$Bulan, MONTHS_ID)
         df_final <- df_final[order(as.numeric(df_final$Tahun), month_order), ]
         rownames(df_final) <- NULL
-        
       } else {
-        # Logika Parsing Data Vertikal (Jika user mengunggah file vertikal csv bersih)
-        # Cek apakah baris 1 berisi kata "Tahun" atau "Bulan" untuk menentukan baris header riil
         first_row_chars <- as.character(raw[1, ])
         if (any(grepl("Tahun", first_row_chars, ignore.case = TRUE), na.rm = TRUE) ||
             any(grepl("Bulan", first_row_chars, ignore.case = TRUE), na.rm = TRUE)) {
-          header_row <- as.character(raw[1, ])
-          df_final <- raw[2:nrow(raw), ]
+          header_row <- first_row_chars
+          df_final <- raw[2:nrow(raw), , drop = FALSE]
         } else {
           header_row <- as.character(raw[2, ])
-          # DITAMBAHKAN PENGAMAN: Mencegah if logical error di header_row[2]
-          is_header_empty <- FALSE
-          if (length(header_row) < 2) {
-            is_header_empty <- TRUE
-          } else if (is.na(header_row[2]) || isTRUE(header_row[2] == "")) {
-            is_header_empty <- TRUE
-          }
+          is_header_empty <- length(header_row) < 2 || is.na(header_row[2]) || trimws(header_row[2]) == ""
           if (is_header_empty) {
-            header_row <- as.character(raw[1, ])
-            df_final <- raw[4:nrow(raw), ]
-          } else {
-            df_final <- raw[4:nrow(raw), ]
+            header_row <- first_row_chars
           }
+          start_r <- min(4, nrow(raw))
+          df_final <- raw[start_r:nrow(raw), , drop = FALSE]
         }
-        
-        # DITAMBAHKAN PENGAMAN: Hindari mismatch colname length
+
         col_count <- min(length(header_row), ncol(df_final))
         colnames(df_final)[1:col_count] <- header_row[1:col_count]
         colnames(df_final)[1:2] <- c("Tahun", "Bulan")
-        
-        df_final <- df_final[!is.na(df_final$Bulan) & df_final$Bulan != "", ]
-        df_final <- df_final[!is.na(df_final$Tahun) & !isTRUE(grepl("Sumber", df_final$Tahun)), ]
-        
-        # DITAMBAHKAN PENGAMAN: Cegah loop mundur/mundur teratur jika length < 2
-        tahun_vector <- df_final$Tahun
+
+        if (ncol(df_final) < 3) {
+          stop("File vertikal membutuhkan minimal 3 kolom: Tahun, Bulan, dan 1 kolom variabel angka.")
+        }
+
+        df_final <- df_final[!is.na(df_final$Bulan) & trimws(df_final$Bulan) != "", , drop = FALSE]
+        df_final <- df_final[!is.na(df_final$Tahun) & !grepl("Sumber", df_final$Tahun, ignore.case = TRUE), , drop = FALSE]
+
+        tahun_vector <- as.character(df_final$Tahun)
         if (length(tahun_vector) >= 2) {
           for (i in 2:length(tahun_vector)) {
-            if (is.na(tahun_vector[i]) || isTRUE(tahun_vector[i] == "") || isTRUE(trimws(tahun_vector[i]) == "")) {
-              tahun_vector[i] <- tahun_vector[i-1]
+            if (is.na(tahun_vector[i]) || trimws(tahun_vector[i]) == "") {
+              tahun_vector[i] <- tahun_vector[i - 1]
             }
           }
         }
         df_final$Tahun <- tahun_vector
-        
-        for(c in 3:ncol(df_final)) {
-          df_final[, c] <- as.numeric(gsub("[^0-9]", "", as.character(df_final[, c]))) # DITAMBAHKAN PENGAMAN
+        df_final$Bulan <- trimws(as.character(df_final$Bulan))
+
+        for (c in 3:ncol(df_final)) {
+          df_final[, c] <- parse_number_id(df_final[, c])
         }
+        rownames(df_final) <- NULL
       }
-      
-      for(c in 3:ncol(df_final)) {
-        # DITAMBAHKAN PENGAMAN: Sanitasi NA ke angka 0 untuk data final
-        if(any(is.na(df_final[, c]))) df_final[is.na(df_final[, c]), c] <- 0
+
+      na_total <- sum(is.na(df_final[, 3:ncol(df_final), drop = FALSE]))
+      if (na_total > 0) {
+        warnings_list <- c(warnings_list, paste(na_total, "sel kosong/NA terdeteksi dan akan diinterpolasi otomatis saat pemodelan."))
       }
-      
+
       v$data <- df_final
       v$original_backup <- df_final
       v$raw_data <- df_final
-      
+      v$data_source_name <- input$file$name
+      v$na_count_initial <- na_total
+      v$parse_warnings <- warnings_list
+
+      showNotification(paste("Berhasil memuat", nrow(df_final), "baris data dari", input$file$name), type = "message")
     }, error = function(e) {
-      # DITAMBAHKAN PENGAMAN: Tampilkan notifikasi ramah saat parser gagal
       showNotification(
-        paste("Struktur data tidak dikenali. Pastikan format tabel sesuai (Tahun, Bulan, Variabel). Detail:", e$message), 
-        type = "error",
-        duration = 10
+        paste("Struktur data tidak dikenali. Pastikan format tabel sesuai (Tahun, Bulan, Variabel). Detail:", e$message),
+        type = "error", duration = 10
       )
       return(NULL)
     })
   })
-  
-  # Dropdown Pilihan Variabel secara Dinamis di Sidebar Menu
+
+  # Banner Kualitas Data
+  output$data_quality_banner <- renderUI({
+    req(v$data)
+    warn_html <- ""
+    if (length(v$parse_warnings) > 0) {
+      warn_html <- paste0(
+        "<div style='margin-top: 6px; color: #B45309; font-size: 12.5px;'>",
+        icon("exclamation-circle"), " ", paste(v$parse_warnings, collapse = " · "),
+        "</div>"
+      )
+    }
+    HTML(paste0(
+      "<div style='background: rgba(0, 122, 255, 0.08); border: 1px solid #F5F5F7; ",
+      "border-radius: 12px; padding: 10px 16px; margin-bottom: 14px; display: flex; flex-direction: column;'>",
+      "  <div style='font-size: 13px; color: #3A3A3C;'>",
+      "    <i class='fa fa-check-circle' style='color: #1E8E3E;'></i> ",
+      "    <b>Sumber Aktif:</b> ", v$data_source_name,
+      "    &nbsp;|&nbsp; <b>Observasi:</b> ", nrow(v$data),
+      "    &nbsp;|&nbsp; <b>Variabel:</b> ", ncol(v$data) - 2,
+      "  </div>",
+      warn_html,
+      "</div>"
+    ))
+  })
+
+  # Dropdown Variabel Y
   output$select_y_variable <- renderUI({
     req(v$data)
     kolom_tersedia <- colnames(v$data)[3:ncol(v$data)]
-    selectInput("selected_y", "Pilih Kelompok / Variabel (Y):", choices = kolom_tersedia)
+    selectInput("selected_y", "Pilih Variabel (Y):", choices = kolom_tersedia)
   })
-  
-  # Value Box: Total Baris Data
+
+  # Value Boxes
   output$total_rows_box <- renderValueBox({
-    if (is.null(v$data)) {
-      valueBox(
-        value = "0",
-        subtitle = "Total Baris Data",
-        icon = icon("table"),
-        color = "blue"
-      )
-    } else {
-      valueBox(
-        value = format(nrow(v$data), big.mark = ","),
-        subtitle = "Total Baris Data",
-        icon = icon("table"),
-        color = "blue"
-      )
-    }
+    val <- if (is.null(v$data)) "0" else format(nrow(v$data), big.mark = ",")
+    valueBox(value = val, subtitle = "Total Baris Data", icon = icon("table"), color = "blue")
   })
-  
-  # Value Box: Rentang Tahun (Awal - Akhir)
+
   output$year_range_box <- renderValueBox({
-    if (is.null(v$data)) {
-      valueBox(
-        value = "-",
-        subtitle = "Rentang Tahun (Awal - Akhir)",
-        icon = icon("calendar"),
-        color = "green"
-      )
-    } else {
-      years <- as.numeric(v$data$Tahun)
-      if (length(years) > 0 && !any(is.na(years))) {
-        range_str <- paste0(min(years), " - ", max(years))
-      } else {
-        range_str <- "-"
-      }
-      valueBox(
-        value = range_str,
-        subtitle = "Rentang Tahun (Awal - Akhir)",
-        icon = icon("calendar"),
-        color = "green"
-      )
+    range_str <- "-"
+    if (!is.null(v$data)) {
+      years <- suppressWarnings(as.numeric(v$data$Tahun))
+      years <- years[!is.na(years)]
+      if (length(years) > 0) range_str <- paste0(min(years), " - ", max(years))
     }
+    valueBox(value = range_str, subtitle = "Rentang Tahun", icon = icon("calendar"), color = "green")
   })
-  
-  # Value Box: Rata-rata Nilai (dari variabel Y yang dipilih)
+
   output$avg_value_box <- renderValueBox({
     if (is.null(v$data) || is.null(input$selected_y) || !(input$selected_y %in% colnames(v$data))) {
-      valueBox(
-        value = "-",
-        subtitle = "Rata-rata Nilai (Y Terpilih)",
-        icon = icon("chart-line"),
-        color = "purple"
-      )
-    } else {
-      val <- mean(v$data[[input$selected_y]], na.rm = TRUE)
-      formatted_val <- if (is.na(val)) "-" else format(round(val, 2), big.mark = ",")
-      valueBox(
-        value = formatted_val,
-        subtitle = paste0("Rata-rata Nilai (", input$selected_y, ")"),
-        icon = icon("chart-line"),
-        color = "purple"
-      )
+      return(valueBox(value = "-", subtitle = "Rata-rata Nilai (Y)", icon = icon("chart-line"), color = "purple"))
     }
+    val <- mean(v$data[[input$selected_y]], na.rm = TRUE)
+    formatted_val <- if (is.na(val)) "-" else format(round(val, 2), big.mark = ",")
+    valueBox(value = formatted_val, subtitle = paste0("Rata-rata (", input$selected_y, ")"), icon = icon("chart-line"), color = "purple")
   })
-  
-  # Tour Guide Modal Dialog
+
+  # Tour Guide Modal
   observeEvent(input$btn_guide, {
     showModal(modalDialog(
       title = tags$div(
-        style = "display: flex; align-items: center;",
-        icon("info-circle", class = "text-info", style = "margin-right: 10px; font-size: 24px;"),
-        tags$h3("Panduan Penggunaan Aplikasi", style = "margin: 0; font-weight: 700; color: #2c3e50;")
+        style = "display: flex; align-items: center; gap: 10px;",
+        icon("info-circle", style = "color: #007AFF; font-size: 20px;"),
+        tags$span("Panduan Penggunaan Aplikasi", style = "font-weight: 700; font-size: 18px;")
       ),
       easyClose = TRUE,
       footer = modalButton("Tutup", icon = icon("times")),
       size = "m",
       HTML("
-        <div style='font-size: 15px; line-height: 1.6;'>
-          <p>Selamat datang di <b>Dashboard Peramalan Runtun Waktu</b>. Silakan ikuti langkah-langkah berikut untuk menganalisis data Anda:</p>
-          <hr style='margin: 10px 0;'>
+        <div style='font-size: 14.5px; line-height: 1.65; color: #3A3A3C;'>
           <ol style='padding-left: 20px;'>
-            <li style='margin-bottom: 12px;'>
-              <b>1. Upload Data</b><br>
-              Gunakan tombol <i>'Pilih File yang Ingin di Analisis'</i> di sidebar kiri untuk mengunggah berkas Excel (.xlsx/.xls) atau CSV Anda.
-            </li>
-            <li style='margin-bottom: 12px;'>
-              <b>2. Cek Stasioneritas</b><br>
-              Lihat hasil <b>Uji ADF (Augmented Dickey-Fuller)</b> di bagian bawah tab pertama untuk mengecek apakah data sudah stasioner (p-value < 0.05). Jika belum, ubah grafik stasioneritas ke d=1 atau d=2.
-            </li>
-            <li style='margin-bottom: 12px;'>
-              <b>3. Simulasi Shock</b><br>
-              Simulasikan skenario lonjakan atau krisis pada kotak <i>'Simulasi Shock Analysis'</i> dengan memasukkan besaran shock dan durasinya, lalu klik <i>'Terapkan Efek Shock ke Data'</i>.
-            </li>
-            <li style='margin-bottom: 12px;'>
-              <b>4. Cek Komparasi</b><br>
-              Buka tab <i>'Komparasi Akurasi'</i> untuk melihat perbandingan performa model (SES, DES, TES, ARIMA) dan rekomendasi model terbaik berdasarkan nilai MAPE & RMSE terkecil.
-            </li>
+            <li style='margin-bottom: 10px;'><b>Upload / Muat Data:</b> Unggah berkas Excel/CSV Anda atau klik <i>Gunakan Data Contoh</i> di sidebar kiri.</li>
+            <li style='margin-bottom: 10px;'><b>Cek Stasioneritas:</b> Periksa Uji ADF di tab <i>Data &amp; Eksplorasi</i> (p-value &lt; 0.05 menandakan data sudah stasioner).</li>
+            <li style='margin-bottom: 10px;'><b>Simulasi Shock:</b> Uji dampak krisis atau lonjakan pada panel <i>Simulasi Shock Analysis</i>.</li>
+            <li style='margin-bottom: 10px;'><b>Evaluasi &amp; Proyeksi:</b> Bandingkan akurasi model (SES, DES, TES, ARIMA) di tab <i>Evaluasi Model</i> dan lihat proyeksi di tab <i>Proyeksi &amp; Target</i>.</li>
           </ol>
         </div>
       ")
     ))
   })
-  
-  # Download clean data as CSV
+
   output$download_data <- downloadHandler(
-    filename = function() {
-      paste0("data_clean_", Sys.Date(), ".csv")
-    },
+    filename = function() paste0("data_clean_", Sys.Date(), ".csv"),
     content = function(file) {
       req(v$data)
       write.csv(v$data, file, row.names = FALSE)
     }
   )
-  
-  # Reset data to original uploaded backup
+
   observeEvent(input$reset_data, {
     req(v$raw_data)
     v$data <- v$raw_data
     showNotification("Data berhasil direset ke kondisi awal unggahan.", type = "warning")
   })
-  
-  # Dynamic percentage text context for Shock Analysis
+
   output$shock_context <- renderUI({
     req(v$data, input$selected_y, input$shock_val)
     mean_val <- mean(v$data[[input$selected_y]], na.rm = TRUE)
     if (is.na(mean_val) || mean_val == 0) {
-      return(HTML("<div style='color: #666; font-size: 13px; margin: 5px 0;'>💡 Rata-rata data tidak valid.</div>"))
+      return(HTML("<div style='color: #6E6E73; font-size: 12.5px; margin: 5px 0;'>Rata-rata data tidak valid.</div>"))
     }
-    
     pct <- (input$shock_val / mean_val) * 100
-    
-    if (pct < 0) {
-      color_style <- "color: #bd2130;" # Red
-    } else {
-      color_style <- "color: #1e7e34;" # Green
-    }
-    
+    color_style <- if (pct < 0) "color: #D93025;" else "color: #1E8E3E;"
     HTML(paste0(
-      "<div style='margin-top: 5px; margin-bottom: 10px; font-size: 13px; ", color_style, " font-weight: bold;'>",
-      "  💡 Skenario ini akan mengubah nilai variabel sebesar ", round(pct, 2), "% dari rata-rata.",
+      "<div style='margin: 6px 0 10px 0; font-size: 12.5px; ", color_style, " font-weight: 600;'>",
+      "Skenario ini mengubah nilai sebesar ", round(pct, 2), "% dari rata-rata historis.",
       "</div>"
     ))
   })
-  
-  # Event Handling Edit Sel Tabel Manual (DT rownames = FALSE -> col 0-based)
+
+  # Edit Sel Tabel Manual (DT rownames = FALSE -> col 0-based)
   observeEvent(input$table_clean_cell_edit, {
     req(v$data)
     info <- input$table_clean_cell_edit
     col_idx <- info$col + 1
-    if (info$row < 1 || info$row > nrow(v$data) || col_idx < 1 || col_idx > ncol(v$data)) {
-      return(NULL)
-    }
+    if (info$row < 1 || info$row > nrow(v$data) || col_idx < 1 || col_idx > ncol(v$data)) return(NULL)
+
     if (col_idx >= 3) {
-      num_val <- suppressWarnings(as.numeric(info$value))
+      num_val <- parse_number_id(info$value)
       if (is.na(num_val)) {
         showNotification("Input harus berupa angka yang valid untuk kolom variabel.", type = "error")
         return(NULL)
@@ -955,1134 +1294,879 @@ server <- function(input, output, session) {
       v$data[info$row, col_idx] <- as.character(info$value)
     }
   })
-  
-  # Event Handling Tambah Baris Baru
+
   observeEvent(input$btn_add, {
     req(v$data)
     df_curr <- v$data
     n <- nrow(df_curr)
-    tahun_terakhir <- as.numeric(df_curr$Tahun[n])
-    bulan_terakhir <- df_curr$Bulan[n]
-    bulan_indo <- c("Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember")
-    idx <- match(bulan_terakhir, bulan_indo)
-    
-    if (idx == 12) { bulan_baru <- "Januari"; tahun_baru <- tahun_terakhir + 1 } else { bulan_baru <- bulan_indo[idx + 1]; tahun_baru <- tahun_terakhir }
-    
-    baris_baru <- df_curr[n, ]
+    tahun_terakhir <- suppressWarnings(as.numeric(df_curr$Tahun[n]))
+    if (is.na(tahun_terakhir)) tahun_terakhir <- as.numeric(format(Sys.Date(), "%Y"))
+
+    bulan_terakhir <- trimws(as.character(df_curr$Bulan[n]))
+    idx <- match(bulan_terakhir, MONTHS_ID)
+
+    if (is.na(idx)) {
+      bulan_baru <- MONTHS_ID[1]
+      tahun_baru <- tahun_terakhir + 1
+    } else if (idx == 12) {
+      bulan_baru <- MONTHS_ID[1]
+      tahun_baru <- tahun_terakhir + 1
+    } else {
+      bulan_baru <- MONTHS_ID[idx + 1]
+      tahun_baru <- tahun_terakhir
+    }
+
+    baris_baru <- df_curr[n, , drop = FALSE]
     baris_baru$Tahun <- as.character(tahun_baru)
     baris_baru$Bulan <- bulan_baru
-    for(c in 3:ncol(baris_baru)) baris_baru[1, c] <- round(mean(df_curr[, c], na.rm=TRUE), 0)
-    
+    for (c in 3:ncol(baris_baru)) {
+      baris_baru[1, c] <- round(mean(df_curr[, c], na.rm = TRUE), 2)
+    }
     v$data <- rbind(df_curr, baris_baru)
   })
-  
-  # Event Handling Hapus Baris
+
   observeEvent(input$btn_del, {
     req(v$data)
     sel <- input$table_clean_rows_selected
-    if (length(sel) > 0) v$data <- v$data[-sel, ]
+    if (length(sel) > 0 && nrow(v$data) - length(sel) >= 4) {
+      v$data <- v$data[-sel, , drop = FALSE]
+    } else if (length(sel) > 0) {
+      showNotification("Minimal sisakan 4 baris data untuk pemodelan.", type = "warning")
+    }
   })
-  
-  # Logika Shock Analysis
+
   observeEvent(input$btn_shock, {
-    req(v$data, input$selected_y)
+    req(v$data, input$selected_y, input$shock_val, input$shock_duration)
     df_shock <- v$data
     n <- nrow(df_shock)
-    durasi <- min(input$shock_duration, n)
+    durasi <- max(1, min(input$shock_duration, n))
     start_idx <- n - durasi + 1
-    
+
     df_shock[start_idx:n, input$selected_y] <- df_shock[start_idx:n, input$selected_y] + input$shock_val
     df_shock[df_shock[, input$selected_y] < 0, input$selected_y] <- 0
     v$data <- df_shock
-    showNotification(paste("Simulasi Shock Berhasil Diterapkan ke Variabel", input$selected_y), type = "warning")
+    showNotification(paste("Simulasi Shock diterapkan pada", durasi, "periode terakhir variabel", input$selected_y), type = "warning")
   })
-  
+
   observeEvent(input$btn_reset_shock, {
     req(v$original_backup)
     v$data <- v$original_backup
-    showNotification("Data berhasil dikembalikan ke format original.", type = "message")
-  })
-  
-  # Konversi Data ke Objek Time Series Penuh
-  ts_full <- reactive({
-    req(v$data, input$selected_y)
-    df <- v$data
-    v_freq <- as.numeric(input$freq_choice)
-    start_y <- as.numeric(df$Tahun[1])
-    bulan_indo <- c("Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember")
-    start_m <- match(df$Bulan[1], bulan_indo)
-    if(is.na(start_m)) start_m <- 1
-    ts(df[[input$selected_y]], start = c(start_y, start_m), frequency = v_freq)
-  })
-  
-  ts_clean_final <- reactive({ req(ts_full()); na.interp(ts_full()) })
-  
-  # Pembagian Data Menjadi Train vs Test
-  ts_train <- reactive({
-    req(ts_clean_final())
-    total_len <- length(ts_clean_final())
-    split_point <- round(total_len * (input$train_ratio / 100))
-    res <- subset(ts_clean_final(), end = split_point)
-    if (input$use_tsclean) {
-      res <- forecast::tsclean(res)
-    }
-    return(res)
-  })
-  
-  # Pembagian Data Menjadi Testing (tanpa tsclean agar validasi tetap terhadap data aktual)
-  ts_test <- reactive({
-    req(ts_clean_final())
-    total_len <- length(ts_clean_final())
-    split_point <- round(total_len * (input$train_ratio / 100))
-    subset(ts_clean_final(), start = split_point + 1)
-  })
-  
-  # Render DT Table Editor (DENGAN HEADER RESMI WARNA BIRU YANG BERSIH DI PALING ATAS)
-  output$table_clean <- renderDT({
-    req(v$data)
-    datatable(v$data, 
-              editable = 'cell', 
-              selection = 'single', 
-              rownames = FALSE, # Matikan penomoran baris kiri agar header sinkron sempurna
-              options = list(
-                pageLength = 8, 
-                dom = 'tp', 
-                scrollX = TRUE,
-                initComplete = JS(
-                  "function(settings, json) {",
-                  "$(this.api().table().header()).css({'background-color': '#2ca02c', 'color': '#fff', 'font-weight': 'bold'});",
-                  "}"
-                )
-              ))
-  })
-  
-  # Tab Preview: Uji Stasioneritas
-  output$preview_diff_plot <- renderPlot({
-    req(ts_clean_final())
-    d <- as.numeric(input$plot_diff_choice)
-    p_data <- if(d == 0) ts_clean_final() else diff(ts_clean_final(), differences = d)
-    autoplot(p_data) + theme_minimal() + labs(title = paste("Plot Data Terkini (d =", d, ")"), y = "Nilai")
-  })
-  
-  output$adf_preview_test <- renderUI({
-    req(ts_clean_final())
-    d <- as.numeric(input$plot_diff_choice)
-    p_data <- if(d == 0) ts_clean_final() else diff(ts_clean_final(), differences = d)
-    
-    # Run ADF test safely
-    test_res <- tryCatch({
-      tseries::adf.test(p_data)
-    }, error = function(e) {
-      NULL
-    })
-    
-    if (is.null(test_res)) {
-      return(HTML("<div style='color: #d39e00; font-weight: bold; margin-top: 15px;'>Uji ADF tidak dapat dijalankan (Data tidak mencukupi atau konstan).</div>"))
-    }
-    
-    pval <- test_res$p.value
-    stat_val <- test_res$statistic
-    alternative <- test_res$alternative
-    
-    if (pval < 0.05) {
-      status_html <- "<span style='color: #137333; font-weight: bold; font-size: 15px;'>✅ Data Sudah Stasioner</span>"
-      bg_color <- "#e6f4ea"
-      border_color <- "#137333"
-    } else {
-      status_html <- "<span style='color: #c5221f; font-weight: bold; font-size: 15px;'>❌ Data Belum Stasioner</span>"
-      bg_color <- "#fce8e6"
-      border_color <- "#c5221f"
-    }
-    
-    HTML(paste0(
-      "<div style='border: 1px solid ", border_color, "; padding: 15px; border-radius: 8px; background-color: ", bg_color, "; margin-top: 15px;'>",
-      "  <h4 style='margin-top: 0; font-weight: 600; color: #333;'>Hasil Uji Augmented Dickey-Fuller (ADF Test):</h4>",
-      "  <table style='width: 100%; max-width: 500px; margin-bottom: 10px; border-collapse: collapse;'>",
-      "    <tr><td style='padding: 4px 0; color: #5f6368;'>Statistik Dickey-Fuller:</td><td style='font-weight: 500;'>", round(stat_val, 4), "</td></tr>",
-      "    <tr><td style='padding: 4px 0; color: #5f6368;'>p-value:</td><td style='font-weight: 500;'>", round(pval, 4), "</td></tr>",
-      "    <tr><td style='padding: 4px 0; color: #5f6368;'>Hipotesis Alternatif:</td><td style='font-style: italic;'>", alternative, "</td></tr>",
-      "  </table>",
-      "  <div style='font-size: 15px; margin-top: 10px;'>Status Stasioneritas: ", status_html, "</div>",
-      "  <div style='font-size: 12px; color: #5f6368; margin-top: 8px;'>*Keterangan: p-value < 0.05 menunjukkan bahwa data tidak memiliki unit root (stasioner) pada alpha 5%.</div>",
-      "</div>"
-    ))
-  })
-  
-  # Logika Render Visualisasi Dekomposisi Data
-  output$decomp_plot <- renderPlot({
-    req(ts_clean_final())
-    if(frequency(ts_clean_final()) <= 1) { stop("Dekomposisi membutuhkan frekuensi data musiman (Frekuensi > 1).") }
-    decomp <- stl(ts_clean_final(), s.window = "periodic")
-    autoplot(decomp) + theme_minimal() + labs(title = paste("Hasil Dekomposisi STL Variabel:", input$selected_y))
-  })
-  
-  # --- PROSES MODELING ---
-  h_test <- reactive({ req(ts_test()); length(ts_test()) })
-  
-  model_ses   <- reactive({ req(ts_train()); ses(ts_train(), h = h_test()) })
-  model_des   <- reactive({ req(ts_train()); holt(ts_train(), h = h_test()) })
-  model_tes   <- reactive({ 
-    req(ts_train()) 
-    tryCatch({ forecast(ets(ts_train(), model = "AAA"), h = h_test()) }, 
-             error = function(e) { tryCatch({ forecast(ets(ts_train()), h = h_test()) }, 
-                                            error = function(err) { forecast(ses(ts_train()), h = h_test()) }) }) 
-  })
-  model_arima <- reactive({ 
-    req(ts_train())
-    if (input$custom_arima) {
-      tryCatch({
-        fit <- Arima(ts_train(), order = c(input$arima_p, input$arima_d, input$arima_q))
-        forecast(fit, h = h_test())
-      }, error = function(e) {
-        showNotification("Parameter ARIMA manual tidak valid untuk data ini. Menggunakan Auto ARIMA.", type = "warning")
-        tryCatch({ forecast(auto.arima(ts_train(), seasonal = TRUE), h = h_test()) }, 
-                 error = function(err) { forecast(auto.arima(ts_train(), seasonal = FALSE), h = h_test()) })
-      })
-    } else {
-      tryCatch({ forecast(auto.arima(ts_train(), seasonal = TRUE), h = h_test()) }, 
-               error = function(e) { forecast(auto.arima(ts_train(), seasonal = FALSE), h = h_test()) }) 
-    }
-  })
-  
-  # --- MATRIKS EVALUASI AKURASI DENGAN PROTEKSI PANJANG VEKTOR ---
-  accuracy_summary <- reactive({
-    req(model_ses(), model_des(), model_tes(), model_arima(), ts_test(), input$selected_methods)
-    
-    min_len <- min(length(ts_test()), length(model_ses()$mean))
-    ts_test_trimmed <- subset(ts_test(), end = min_len)
-    df_list <- list()
-    
-    if("SES" %in% input$selected_methods) { 
-      pred <- subset(model_ses()$mean, end = min_len)
-      acc <- accuracy(pred, ts_test_trimmed)[1, c("RMSE", "MAPE")]
-      df_list[[length(df_list) + 1]] <- data.frame(Metode = "SES", RMSE = acc["RMSE"], MAPE = acc["MAPE"]) 
-    }
-    if("DES" %in% input$selected_methods) { 
-      pred <- subset(model_des()$mean, end = min_len)
-      acc <- accuracy(pred, ts_test_trimmed)[1, c("RMSE", "MAPE")]
-      df_list[[length(df_list) + 1]] <- data.frame(Metode = "DES (Holt's Linear)", RMSE = acc["RMSE"], MAPE = acc["MAPE"]) 
-    }
-    if("TES" %in% input$selected_methods) { 
-      pred <- subset(model_tes()$mean, end = min_len)
-      acc <- accuracy(pred, ts_test_trimmed)[1, c("RMSE", "MAPE")]
-      df_list[[length(df_list) + 1]] <- data.frame(Metode = "TES (Holt-Winters)", RMSE = acc["RMSE"], MAPE = acc["MAPE"]) 
-    }
-    if("ARIMA" %in% input$selected_methods) { 
-      pred <- subset(model_arima()$mean, end = min_len)
-      acc <- accuracy(pred, ts_test_trimmed)[1, c("RMSE", "MAPE")]
-      df_list[[length(df_list) + 1]] <- data.frame(Metode = "ARIMA / SARIMA", RMSE = acc["RMSE"], MAPE = acc["MAPE"]) 
-    }
-    
-    if(length(df_list) == 0) return(data.frame(Metode = "Tidak ada metode terpilih", RMSE = NA, MAPE = NA))
-    do.call(rbind, df_list)
-  })
-  
-  output$accuracy_table <- renderTable({ req(accuracy_summary()); accuracy_summary() }, digits = 4)
-  
-  # DITAMBAHKAN PENGAMAN: Accuracy bar chart comparison renderer (ModeBar hidden, zoom disabled)
-  output$accuracy_bar_plot <- renderPlotly({
-    req(accuracy_summary())
-    df <- accuracy_summary()
-    df_valid <- df[!is.na(df$MAPE), ]
-    if (nrow(df_valid) == 0) return(NULL)
-    
-    # Plot using ggplot
-    p <- ggplot(df_valid, aes(x = reorder(Metode, -MAPE), y = MAPE, fill = Metode)) +
-      geom_col(width = 0.5, show.legend = FALSE) +
-      coord_flip() +
-      theme_minimal() +
-      labs(x = NULL, y = "MAPE (%)", title = "Perbandingan Nilai MAPE (%)") +
-      scale_fill_manual(values = c("SES" = "#ff7f0e", "DES (Holt's Linear)" = "#1f77b4", "TES (Holt-Winters)" = "#2ca02c", "ARIMA / SARIMA" = "#9467bd")) +
-      theme(
-        panel.background = element_rect(fill = "transparent", color = NA),
-        plot.background = element_rect(fill = "transparent", color = NA),
-        text = element_text(color = "#ffffff"),
-        axis.text = element_text(color = "#ffffff"),
-        plot.title = element_text(color = "#ffffff", face = "bold", size = 12),
-        panel.grid.major = element_line(color = "rgba(255, 255, 255, 0.1)"),
-        panel.grid.minor = element_blank()
-      )
-    
-    # Convert to plotly and apply static configs
-    ggplotly(p) %>% 
-      layout(
-        paper_bgcolor = "rgba(0,0,0,0)", 
-        plot_bgcolor = "rgba(0,0,0,0)",
-        xaxis = list(color = "#ffffff", fixedrange = TRUE),
-        yaxis = list(color = "#ffffff", fixedrange = TRUE)
-      ) %>%
-      config(displayModeBar = FALSE)
+    showNotification("Data dikembalikan ke kondisi sebelum shock.", type = "message")
   })
 
-  # DITAMBAHKAN PENGAMAN: Model information criteria table (AIC/BIC selection)
-  output$model_info_table <- renderTable({
-    req(model_ses(), model_des(), model_tes(), model_arima(), input$selected_methods)
-    
+  # ============================================================================
+  # TIME SERIES & DATA SPLITTING (KONSISTEN UNTUK SEMUA TAHAP)
+  # ============================================================================
+  ts_full <- reactive({
+    req(v$data, input$selected_y, input$freq_choice)
+    df <- v$data
+    v_freq <- as.numeric(input$freq_choice)
+    start_y <- suppressWarnings(as.numeric(df$Tahun[1]))
+    if (is.na(start_y)) start_y <- as.numeric(format(Sys.Date(), "%Y"))
+
+    if (v_freq == 1) {
+      ts(df[[input$selected_y]], start = start_y, frequency = 1)
+    } else {
+      start_m <- match(trimws(as.character(df$Bulan[1])), MONTHS_ID)
+      if (is.na(start_m)) start_m <- 1
+      if (v_freq == 52 && start_m > 52) start_m <- 1
+      ts(df[[input$selected_y]], start = c(start_y, start_m), frequency = v_freq)
+    }
+  })
+
+  # Interpolasi NA untuk data aktual
+  ts_clean_final <- reactive({
+    req(ts_full())
+    na.interp(ts_full())
+  })
+
+  # Data input untuk pemodelan, ADF, STL, dan proyeksi penuh (menerapkan tsclean jika aktif)
+  ts_model_input <- reactive({
+    req(ts_clean_final())
+    res <- ts_clean_final()
+    if (isTRUE(input$use_tsclean)) {
+      res <- forecast::tsclean(res)
+    }
+    res
+  })
+
+  ts_train <- reactive({
+    req(ts_model_input(), input$train_ratio)
+    total_len <- length(ts_model_input())
+    split_point <- max(3, min(total_len - 1, round(total_len * (input$train_ratio / 100))))
+    subset(ts_model_input(), end = split_point)
+  })
+
+  # Testing selalu terhadap data aktual (tanpa tsclean agar evaluasi jujur)
+  ts_test <- reactive({
+    req(ts_clean_final(), input$train_ratio)
+    total_len <- length(ts_clean_final())
+    split_point <- max(3, min(total_len - 1, round(total_len * (input$train_ratio / 100))))
+    subset(ts_clean_final(), start = split_point + 1)
+  })
+
+  # Render Tabel Data Editor
+  output$table_clean <- renderDT({
+    req(v$data)
+    datatable(
+      v$data,
+      editable = "cell",
+      selection = "single",
+      rownames = FALSE,
+      options = list(
+        pageLength = 8,
+        dom = "tp",
+        scrollX = TRUE,
+        initComplete = JS(
+          "function(settings, json) {",
+          "$(this.api().table().header()).css({'background-color': '#F5F5F7', 'color': '#1D1D1F', 'font-weight': '700'});",
+          "}"
+        )
+      )
+    )
+  })
+
+  # ============================================================================
+  # UJI STASIONERITAS (ADF) & DEKOMPOSISI
+  # ============================================================================
+  output$preview_diff_plot <- renderPlot({
+    req(ts_model_input())
+    d <- as.numeric(input$plot_diff_choice)
+    p_data <- if (d == 0) ts_model_input() else diff(ts_model_input(), differences = d)
+    autoplot(p_data, colour = "#007AFF", linewidth = 0.9) +
+      theme_foresight() +
+      labs(title = paste("Plot Data Terkini (d =", d, ")"), x = "Waktu", y = "Nilai")
+  }, bg = "transparent")
+
+  output$adf_preview_test <- renderUI({
+    req(ts_model_input())
+    d <- as.numeric(input$plot_diff_choice)
+    p_data <- if (d == 0) ts_model_input() else diff(ts_model_input(), differences = d)
+
+    test_res <- tryCatch(tseries::adf.test(p_data), error = function(e) NULL)
+    if (is.null(test_res)) {
+      return(build_result_callout(
+        title = "Hasil Uji Augmented Dickey-Fuller (ADF Test)",
+        is_ok = FALSE,
+        status_label = "Uji ADF tidak dapat dijalankan",
+        metrics_rows = list("Catatan" = "Data tidak mencukupi atau bernilai konstan"),
+        conclusion_html = "Tambahkan lebih banyak observasi atau pastikan data tidak konstan."
+      ))
+    }
+
+    pval <- test_res$p.value
+    is_stat <- pval < 0.05
+    build_result_callout(
+      title = "Hasil Uji Augmented Dickey-Fuller (ADF Test)",
+      is_ok = is_stat,
+      status_label = if (is_stat) "Data Sudah Stasioner" else "Data Belum Stasioner",
+      metrics_rows = list(
+        "Statistik Dickey-Fuller" = round(test_res$statistic, 4),
+        "p-value" = round(pval, 4),
+        "Hipotesis Alternatif" = test_res$alternative
+      ),
+      conclusion_html = if (is_stat) {
+        "Nilai <b>p-value &lt; 0.05</b> menolak hipotesis nol unit root. Data telah stasioner pada tingkat differencing ini."
+      } else {
+        "Nilai <b>p-value &ge; 0.05</b> menunjukkan data masih mengandung tren/unit root. Coba pilih <b>Differencing 1 (d=1)</b> atau <b>(d=2)</b>."
+      },
+      footnote = "*Alpha = 5% (0.05)."
+    )
+  })
+
+  output$decomp_plot <- renderPlot({
+    req(ts_model_input())
+    validate(
+      need(frequency(ts_model_input()) > 1, "Dekomposisi STL membutuhkan data musiman (Frekuensi > 1, misalnya Bulanan atau Mingguan)."),
+      need(length(ts_model_input()) >= 2 * frequency(ts_model_input()),
+           paste("Dekomposisi STL membutuhkan minimal 2 siklus penuh (", 2 * frequency(ts_model_input()), "observasi)."))
+    )
+    decomp <- stl(ts_model_input(), s.window = "periodic")
+    autoplot(decomp, colour = "#007AFF") +
+      theme_foresight() +
+      labs(title = paste("Hasil Dekomposisi STL Variabel:", input$selected_y), x = "Waktu")
+  }, bg = "transparent")
+
+  # ============================================================================
+  # PEMODELAN TERPUSAT (HOLDOUT & FULL DATA)
+  # ============================================================================
+  h_test <- reactive({
+    req(ts_test())
+    length(ts_test())
+  })
+
+  holdout_models <- reactive({
+    req(ts_train(), h_test(), input$selected_methods)
+    methods <- input$selected_methods
+    res <- list()
+    for (m in methods) {
+      res[[m]] <- fit_forecast_model(
+        ts_obj = ts_train(),
+        method = m,
+        h = h_test(),
+        custom_arima = input$custom_arima,
+        p = input$arima_p,
+        d = input$arima_d,
+        q = input$arima_q
+      )
+    }
+    res
+  })
+
+  valid_fh <- reactive({
+    req(input$fh, input$freq_choice)
+    max_h <- max(24, 5 * as.numeric(input$freq_choice))
+    h <- suppressWarnings(as.integer(input$fh))
+    if (is.na(h) || h < 1) h <- 1
+    min(h, max_h)
+  })
+
+  full_models <- reactive({
+    req(ts_model_input(), valid_fh(), input$selected_methods)
+    methods <- input$selected_methods
+    res <- list()
+    for (m in methods) {
+      res[[m]] <- fit_forecast_model(
+        ts_obj = ts_model_input(),
+        method = m,
+        h = valid_fh(),
+        custom_arima = input$custom_arima,
+        p = input$arima_p,
+        d = input$arima_d,
+        q = input$arima_q
+      )
+    }
+    res
+  })
+
+  # ============================================================================
+  # EVALUASI AKURASI & KPI
+  # ============================================================================
+  accuracy_summary <- reactive({
+    req(holdout_models(), ts_test(), input$selected_methods)
+    mods <- holdout_models()
+    label_map <- c(
+      "SES" = "SES",
+      "DES" = "DES (Holt's Linear)",
+      "TES" = "TES (Holt-Winters)",
+      "ARIMA" = "ARIMA / SARIMA"
+    )
+
     df_list <- list()
-    
-    if("SES" %in% input$selected_methods && !is.null(model_ses()$model)) {
-      m <- model_ses()$model
-      df_list[[length(df_list) + 1]] <- data.frame(
-        Metode = "SES",
-        Struktur = paste0("ETS(", m$components[1], ",", m$components[2], ",", m$components[3], ")"),
-        AIC = m$aic,
-        BIC = m$bic,
-        LogLik = m$loglik
-      )
+    for (m in names(mods)) {
+      item <- mods[[m]]
+      if (!is.null(item$fc)) {
+        min_len <- min(length(ts_test()), length(item$fc$mean))
+        pred <- subset(item$fc$mean, end = min_len)
+        act <- subset(ts_test(), end = min_len)
+        acc <- tryCatch(accuracy(pred, act)[1, c("RMSE", "MAPE")], error = function(e) c(RMSE = NA, MAPE = NA))
+        rmse_v <- if (is.finite(acc["RMSE"])) as.numeric(acc["RMSE"]) else NA_real_
+        mape_v <- if (is.finite(acc["MAPE"])) as.numeric(acc["MAPE"]) else NA_real_
+
+        df_list[[length(df_list) + 1]] <- data.frame(
+          Key = m,
+          Metode = label_map[[m]],
+          Model_Aktual = item$actual_model,
+          Fallback = item$fallback_used,
+          RMSE = rmse_v,
+          MAPE = mape_v,
+          stringsAsFactors = FALSE
+        )
+      }
     }
-    if("DES" %in% input$selected_methods && !is.null(model_des()$model)) {
-      m <- model_des()$model
-      df_list[[length(df_list) + 1]] <- data.frame(
-        Metode = "DES (Holt's Linear)",
-        Struktur = paste0("ETS(", m$components[1], ",", m$components[2], ",", m$components[3], ")"),
-        AIC = m$aic,
-        BIC = m$bic,
-        LogLik = m$loglik
-      )
+
+    if (length(df_list) == 0) {
+      return(data.frame(Key = character(0), Metode = character(0), Model_Aktual = character(0),
+                        Fallback = logical(0), RMSE = numeric(0), MAPE = numeric(0), stringsAsFactors = FALSE))
     }
-    if("TES" %in% input$selected_methods && !is.null(model_tes()$model)) {
-      m <- model_tes()$model
-      df_list[[length(df_list) + 1]] <- data.frame(
-        Metode = "TES (Holt-Winters)",
-        Struktur = paste0("ETS(", m$components[1], ",", m$components[2], ",", m$components[3], ")"),
-        AIC = m$aic,
-        BIC = m$bic,
-        LogLik = m$loglik
-      )
+    do.call(rbind, df_list)
+  })
+
+  best_model_row <- reactive({
+    req(accuracy_summary())
+    df <- accuracy_summary()
+    df_valid <- df[is.finite(df$MAPE), ]
+    if (nrow(df_valid) == 0) {
+      df_valid <- df[is.finite(df$RMSE), ]
+      if (nrow(df_valid) == 0) return(NULL)
+      return(df_valid[which.min(df_valid$RMSE), , drop = FALSE])
     }
-    if("ARIMA" %in% input$selected_methods && !is.null(model_arima()$model)) {
-      m <- model_arima()$model
-      struct_str <- capture.output(print(m))[1]
-      struct_str <- gsub("Series: .*", "", struct_str)
-      struct_str <- trimws(struct_str)
-      if (is.null(struct_str) || struct_str == "") struct_str <- "ARIMA Model"
-      
-      df_list[[length(df_list) + 1]] <- data.frame(
-        Metode = "ARIMA / SARIMA",
-        Struktur = struct_str,
-        AIC = m$aic,
-        BIC = m$bic,
-        LogLik = m$loglik
-      )
+    df_valid[which.min(df_valid$MAPE), , drop = FALSE]
+  })
+
+  best_model_type <- reactive({
+    row <- best_model_row()
+    if (is.null(row)) return(NULL)
+    row$Key[1]
+  })
+
+  output$accuracy_table <- renderTable({
+    df <- accuracy_summary()
+    if (nrow(df) == 0) return(data.frame(Status = "Tidak ada metode terpilih atau semua model gagal."))
+    out <- df[, c("Metode", "Model_Aktual", "RMSE", "MAPE")]
+    colnames(out) <- c("Metode", "Model Aktual", "RMSE", "MAPE (%)")
+    out
+  }, digits = 4)
+
+  output$accuracy_bar_plot <- renderPlotly({
+    df <- accuracy_summary()
+    df_valid <- df[is.finite(df$MAPE), ]
+    if (nrow(df_valid) == 0) return(NULL)
+
+    col_map <- c(
+      "SES" = PALETTE_MODELS$SES,
+      "DES (Holt's Linear)" = PALETTE_MODELS$DES,
+      "TES (Holt-Winters)" = PALETTE_MODELS$TES,
+      "ARIMA / SARIMA" = PALETTE_MODELS$ARIMA
+    )
+
+    p <- ggplot(df_valid, aes(x = reorder(Metode, -MAPE), y = MAPE, fill = Metode)) +
+      geom_col(width = 0.55, show.legend = FALSE) +
+      coord_flip() +
+      scale_fill_manual(values = col_map) +
+      theme_foresight() +
+      labs(x = NULL, y = "MAPE (%)", title = "Perbandingan Nilai MAPE (%)")
+
+    ggplotly(p) %>%
+      layout(
+        paper_bgcolor = "rgba(0,0,0,0)",
+        plot_bgcolor  = "rgba(0,0,0,0)",
+        xaxis = list(color = "#3A3A3C"),
+        yaxis = list(color = "#3A3A3C")
+      ) %>%
+      config(displaylogo = FALSE, modeBarButtonsToRemove = c("lasso2d", "select2d"))
+  })
+
+  output$model_info_table <- renderTable({
+    mods <- holdout_models()
+    df_list <- list()
+    label_map <- c("SES" = "SES", "DES" = "DES (Holt's Linear)", "TES" = "TES (Holt-Winters)", "ARIMA" = "ARIMA / SARIMA")
+
+    for (m in names(mods)) {
+      fc_obj <- mods[[m]]$fc
+      if (!is.null(fc_obj) && !is.null(fc_obj$model)) {
+        mod <- fc_obj$model
+        struct_str <- if (m == "ARIMA") {
+          s <- gsub("Series: .*", "", capture.output(print(mod))[1])
+          trimws(s)
+        } else {
+          paste0("ETS(", paste(mod$components[1:3], collapse = ","), ")")
+        }
+        df_list[[length(df_list) + 1]] <- data.frame(
+          Metode = label_map[[m]],
+          Struktur = struct_str,
+          AIC = if (!is.null(mod$aic)) mod$aic else NA_real_,
+          BIC = if (!is.null(mod$bic)) mod$bic else NA_real_,
+          LogLik = if (!is.null(mod$loglik)) mod$loglik else NA_real_,
+          stringsAsFactors = FALSE
+        )
+      }
     }
-    
-    if(length(df_list) == 0) return(NULL)
+    if (length(df_list) == 0) return(NULL)
     do.call(rbind, df_list)
   }, digits = 4)
-  
-  # Download forecast projections combined table as CSV
+
   output$download_forecast <- downloadHandler(
-    filename = function() {
-      paste0("proyeksi_ramalan_", Sys.Date(), ".csv")
-    },
+    filename = function() paste0("proyeksi_validasi_", Sys.Date(), ".csv"),
     content = function(file) {
-      req(v$data, input$selected_y, input$selected_methods)
-      
-      df_data <- v$data
-      split_point <- round(nrow(df_data) * (input$train_ratio / 100))
-      test_rows <- df_data[(split_point + 1):nrow(df_data), ]
-      
+      req(v$data, input$selected_y, holdout_models(), ts_test())
+      n_test <- length(ts_test())
+      n_total <- nrow(v$data)
+      test_rows <- v$data[(n_total - n_test + 1):n_total, , drop = FALSE]
+
       export_df <- data.frame(
         Tahun = test_rows$Tahun,
         Bulan = test_rows$Bulan,
-        Aktual = test_rows[[input$selected_y]],
+        Aktual = as.numeric(ts_test()),
         stringsAsFactors = FALSE
       )
-      
-      if ("SES" %in% input$selected_methods && !is.null(model_ses())) {
-        export_df$Ramalan_SES <- as.numeric(model_ses()$mean)
+      mods <- holdout_models()
+      for (m in names(mods)) {
+        if (!is.null(mods[[m]]$fc)) {
+          export_df[[paste0("Ramalan_", m)]] <- round(as.numeric(mods[[m]]$fc$mean)[1:n_test], 4)
+        }
       }
-      if ("DES" %in% input$selected_methods && !is.null(model_des())) {
-        export_df$Ramalan_DES <- as.numeric(model_des()$mean)
-      }
-      if ("TES" %in% input$selected_methods && !is.null(model_tes())) {
-        tryCatch({
-          export_df$Ramalan_TES <- as.numeric(model_tes()$mean)
-        }, error = function(e) {
-          export_df$Ramalan_TES <- NA
-        })
-      }
-      if ("ARIMA" %in% input$selected_methods && !is.null(model_arima())) {
-        export_df$Ramalan_ARIMA <- as.numeric(model_arima()$mean)
-      }
-      
       write.csv(export_df, file, row.names = FALSE)
     }
   )
-  
-  # --- KESIMPULAN INDIVIDUAL ---
-  output$kesimpulan_individual <- renderUI({
-    req(input$selected_methods, model_ses(), model_des(), model_tes(), model_arima(), accuracy_summary())
-    df <- accuracy_summary(); df_valid <- df[!is.na(df$MAPE), ]
-    best_name <- ""; if (nrow(df_valid) > 0) best_name = df_valid$Metode[which.min(df_valid$MAPE)]
-    
-    html_text <- "<div class='list-group' style='margin-bottom: 0;'>"
-    
-    if("SES" %in% input$selected_methods) {
-      mape <- round(accuracy(model_ses(), ts_test())[2, "MAPE"], 2)
-      is_best <- grepl("SES", best_name)
-      status <- if(is_best) "<span class='label label-success'><i class='fa fa-check-circle'></i> Sangat Cocok</span>" else "<span class='label label-danger'>Kurang Cocok</span>"
-      mape_badge <- paste0("<span class='badge bg-blue'>", mape, "%</span>")
-      
-      html_text <- paste0(
-        html_text,
-        "<div class='list-group-item' style='border: none; padding: 12px 15px; margin-bottom: 8px; border-radius: 8px; background-color: #f8f9fa;'>",
-        "  <div style='display: flex; justify-content: space-between; align-items: center;'>",
-        "    <span><b>SES (Simple Exponential Smoothing):</b> Nilai MAPE Validasi = ", mape_badge, " &nbsp; ", status, "</span>",
-        "  </div>",
-        "  <small style='color: #666; display: block; margin-top: 4px;'>Model SES berasumsi data tidak memiliki tren maupun pola musiman.</small>",
-        "</div>"
-      )
-    }
-    
-    if("DES" %in% input$selected_methods) {
-      mape <- round(accuracy(model_des(), ts_test())[2, "MAPE"], 2)
-      is_best <- grepl("DES", best_name)
-      status <- if(is_best) "<span class='label label-success'><i class='fa fa-check-circle'></i> Sangat Cocok</span>" else "<span class='label label-danger'>Kurang Cocok</span>"
-      mape_badge <- paste0("<span class='badge bg-blue'>", mape, "%</span>")
-      
-      html_text <- paste0(
-        html_text,
-        "<div class='list-group-item' style='border: none; padding: 12px 15px; margin-bottom: 8px; border-radius: 8px; background-color: #f8f9fa;'>",
-        "  <div style='display: flex; justify-content: space-between; align-items: center;'>",
-        "    <span><b>DES (Holt's Linear Exponential Smoothing):</b> Nilai MAPE Validasi = ", mape_badge, " &nbsp; ", status, "</span>",
-        "  </div>",
-        "  <small style='color: #666; display: block; margin-top: 4px;'>Model DES menangkap adanya pola tren linier tetapi mengabaikan efek musiman.</small>",
-        "</div>"
-      )
-    }
-    
-    if("TES" %in% input$selected_methods) {
-      mape <- round(accuracy(model_tes(), ts_test())[2, "MAPE"], 2)
-      is_best <- grepl("TES", best_name)
-      status <- if(is_best) "<span class='label label-success'><i class='fa fa-check-circle'></i> Sangat Cocok</span>" else "<span class='label label-danger'>Kurang Cocok</span>"
-      mape_badge <- paste0("<span class='badge bg-blue'>", mape, "%</span>")
-      
-      html_text <- paste0(
-        html_text,
-        "<div class='list-group-item' style='border: none; padding: 12px 15px; margin-bottom: 8px; border-radius: 8px; background-color: #f8f9fa;'>",
-        "  <div style='display: flex; justify-content: space-between; align-items: center;'>",
-        "    <span><b>TES (Holt-Winters Seasonal Smoothing):</b> Nilai MAPE Validasi = ", mape_badge, " &nbsp; ", status, "</span>",
-        "  </div>",
-        "  <small style='color: #666; display: block; margin-top: 4px;'>Model TES ideal untuk data yang mengandung tren naik/turun sekaligus variasi musiman tahunan.</small>",
-        "</div>"
-      )
-    }
-    
-    if("ARIMA" %in% input$selected_methods) {
-      mape <- round(accuracy(model_arima(), ts_test())[2, "MAPE"], 2)
-      is_best <- grepl("ARIMA", best_name)
-      status <- if(is_best) "<span class='label label-success'><i class='fa fa-check-circle'></i> Sangat Cocok</span>" else "<span class='label label-danger'>Kurang Cocok</span>"
-      mape_badge <- paste0("<span class='badge bg-blue'>", mape, "%</span>")
-      
-      html_text <- paste0(
-        html_text,
-        "<div class='list-group-item' style='border: none; padding: 12px 15px; margin-bottom: 8px; border-radius: 8px; background-color: #f8f9fa;'>",
-        "  <div style='display: flex; justify-content: space-between; align-items: center;'>",
-        "    <span><b>ARIMA / SARIMA:</b> Nilai MAPE Validasi = ", mape_badge, " &nbsp; ", status, "</span>",
-        "  </div>",
-        "  <small style='color: #666; display: block; margin-top: 4px;'>Model ARIMA/SARIMA membaca struktur autokorelasi data secara statistik untuk peramalan jangka panjang.</small>",
-        "</div>"
-      )
-    }
-    
-    HTML(paste0(html_text, "</div>"))
-  })
-  
-  # --- KESIMPULAN GLOBAL MULTI-KRITERIA ---
-  output$kesimpulan_global <- renderUI({
-    req(accuracy_summary(), input$selected_y)
-    df <- accuracy_summary()
-    df_valid <- df[!is.na(df$MAPE), ]
-    
-    if(nrow(df_valid) == 0) return(HTML("<p>Pilih metode di sidebar menu.</p>"))
-    
-    idx_mape <- which.min(df_valid$MAPE); best_mape_name <- df_valid$Metode[idx_mape]; best_mape_val <- df_valid$MAPE[idx_mape]
-    idx_rmse <- which.min(df_valid$RMSE); best_rmse_name <- df_valid$Metode[idx_rmse]; best_rmse_val <- df_valid$RMSE[idx_rmse]
-    
-    kesimpulan_sintesis <- ""
-    if (best_mape_name == best_rmse_name) {
-      kesimpulan_sintesis <- paste0(
-        "Sistem mendeteksi adanya <b>konsensus mutlak</b> di mana metode <b>", best_mape_name, 
-        "</b> unggul secara konsisten baik pada metrik persentase galat (MAPE = ", round(best_mape_val, 2), 
-        "%) maupun skala galat riil (RMSE = ", round(best_rmse_val, 2), ")."
-      )
-    } else {
-      kesimpulan_sintesis <- paste0(
-        "Terjadi <i>trade-off</i> komputasi: Metode <b>", best_mape_name, 
-        "</b> terbaik dalam meminimalkan persentase rata-rata (MAPE = ", round(best_mape_val, 2), 
-        "%), namun metode <b>", best_rmse_name, 
-        "</b> lebih baik dalam meredam galat berskala besar (RMSE = ", round(best_rmse_val, 2), ")."
-      )
-    }
-    
-    HTML(paste0(
-      "<h4><b>Rekomendasi Keputusan Akhir untuk [", input$selected_y, "] (Multi-Kriteria):</b></h4>",
-      "<div class='callout callout-success' style='border-left-color: #2ca02c; background-color: #f0fdf4; border-left-width: 5px; padding: 15px; border-radius: 4px; margin-bottom: 15px;'>",
-      "  <p style='margin: 0;'>", kesimpulan_sintesis, "</p>",
-      "</div>",
-      "<p><b>Cara Validasi Visual pada Grafik di Bawah:</b><br>",
-      "1. Perhatikan <b>Garis Proyeksi Model Terbaik</b>. Bandingkan seberapa presisi garis tersebut mengikuti pergerakan naik-turun <b>Garis Oranye (Data Testing)</b>.<br>",
-      "2. Model yang baik secara visual harus mampu meniru pola gelombang musiman (amplitudo) data tanpa mengalami perataan (datar) yang ekstrem.</p>"
-    ))
-  })
-  
-  # --- PLOT GRAFIK BENCHMARK VALIDASI ---
-  output$comparison_plot <- renderPlotly({
-    req(ts_train(), ts_test(), input$selected_methods, input$selected_y)
-    p <- autoplot(ts_train(), series = "Data Training (Historis Model)", size = 1)
-    p <- p + autolayer(ts_test(), series = "Data Testing (Target Validasi)", size = 1)
-    
-    warna_grafik <- c("Data Training (Historis Model)" = "black", "Data Testing (Target Validasi)" = "orange")
-    if("SES" %in% input$selected_methods) { p <- p + autolayer(model_ses()$mean, series = "Ramalan SES", size = 1); warna_grafik <- c(warna_grafik, "Ramalan SES" = "red") }
-    if("DES" %in% input$selected_methods) { p <- p + autolayer(model_des()$mean, series = "Ramalan DES", size = 1); warna_grafik <- c(warna_grafik, "Ramalan DES" = "blue") }
-    if("TES" %in% input$selected_methods) { p <- p + autolayer(model_tes()$mean, series = "Ramalan TES", size = 1); warna_grafik <- c(warna_grafik, "Ramalan TES" = "green") }
-    if("ARIMA" %in% input$selected_methods) { p <- p + autolayer(model_arima()$mean, series = "Ramalan ARIMA/SARIMA", size = 1); warna_grafik <- c(warna_grafik, "Ramalan ARIMA/SARIMA" = "purple") }
-    
-    p_gg <- p + theme_minimal() + 
-      labs(title = paste("Uji Validasi Model pada Variabel:", input$selected_y), x = "Tahun", y = "Nilai", color = "Komponen") + 
-      scale_color_manual(values = warna_grafik)
-    
-    # DITAMBAHKAN PENGAMAN: Disable zoom/pan and hide modebar
-    ggplotly(p_gg) %>% 
-      layout(
-        hovermode = "x unified",
-        xaxis = list(fixedrange = TRUE),
-        yaxis = list(fixedrange = TRUE)
-      ) %>%
-      config(displayModeBar = FALSE)
-  })
-  
-  # DITAMBAHKAN PENGAMAN: KPI cards renderer
+
+  # KPI Cards Evaluasi Model
   output$kpi_cards <- renderUI({
-    req(accuracy_summary(), input$selected_methods)
     df <- accuracy_summary()
-    df_valid <- df[!is.na(df$MAPE), ]
+    df_valid <- df[is.finite(df$MAPE), ]
     if (nrow(df_valid) == 0) return(NULL)
-    
+
     best_idx <- which.min(df_valid$MAPE)
-    best_metode <- df_valid$Metode[best_idx]
-    
-    num_cards <- nrow(df_valid)
-    col_width <- 12 %/% num_cards
-    if (col_width < 3) col_width <- 3
-    
-    cards <- lapply(1:nrow(df_valid), function(i) {
-      metode_name <- df_valid$Metode[i]
-      mape_val <- df_valid$MAPE[i]
-      rmse_val <- df_valid$RMSE[i]
-      
+    col_width <- max(3, 12 %/% nrow(df_valid))
+
+    cards <- lapply(seq_len(nrow(df_valid)), function(i) {
       is_best <- (i == best_idx)
-      color_choice <- if (is_best) "green" else "teal"
-      icon_choice <- if (is_best) icon("trophy") else icon("chart-bar")
-      
-      title_box <- metode_name
-      if (is_best) {
-        title_box <- paste0("🏆 ", title_box)
-      }
-      
-      column(width = col_width,
-             valueBox(
-               value = paste0(round(mape_val, 2), "%"),
-               subtitle = tags$div(
-                 tags$strong(title_box),
-                 tags$br(),
-                 paste0("RMSE: ", format(round(rmse_val, 2), big.mark = ","))
-               ),
-               icon = icon_choice,
-               color = color_choice,
-               width = NULL
-             )
+      badge_fb <- if (isTRUE(df_valid$Fallback[i])) " (Fallback)" else ""
+      column(
+        width = col_width,
+        valueBox(
+          value = paste0(round(df_valid$MAPE[i], 2), "%"),
+          subtitle = tags$div(
+            tags$strong(paste0(if (is_best) "Terbaik: " else "", df_valid$Metode[i], badge_fb)),
+            tags$br(),
+            paste0("RMSE: ", format(round(df_valid$RMSE[i], 2), big.mark = ","))
+          ),
+          icon = if (is_best) icon("trophy") else icon("chart-bar"),
+          color = if (is_best) "green" else "teal",
+          width = NULL
+        )
       )
     })
-    
     fluidRow(cards)
   })
-  
-  # DITAMBAHKAN PENGAMAN: Reactives for full-data modeling (out-of-sample projections)
-  model_ses_full <- reactive({
-    req(ts_clean_final())
-    ses(ts_clean_final(), h = input$fh)
-  })
-  
-  model_des_full <- reactive({
-    req(ts_clean_final())
-    holt(ts_clean_final(), h = input$fh)
-  })
-  
-  model_tes_full <- reactive({
-    req(ts_clean_final())
-    tryCatch({
-      forecast(ets(ts_clean_final(), model = "AAA"), h = input$fh)
-    }, error = function(e) {
-      tryCatch({
-        forecast(ets(ts_clean_final()), h = input$fh)
-      }, error = function(err) {
-        forecast(ses(ts_clean_final()), h = input$fh)
-      })
-    })
-  })
-  
-  model_arima_full <- reactive({
-    req(ts_clean_final())
-    if (input$custom_arima) {
-      tryCatch({
-        fit <- Arima(ts_clean_final(), order = c(input$arima_p, input$arima_d, input$arima_q))
-        forecast(fit, h = input$fh)
-      }, error = function(e) {
-        tryCatch({
-          forecast(auto.arima(ts_clean_final(), seasonal = TRUE), h = input$fh)
-        }, error = function(err) {
-          forecast(auto.arima(ts_clean_final(), seasonal = FALSE), h = input$fh)
-        })
-      })
-    } else {
-      tryCatch({
-        forecast(auto.arima(ts_clean_final(), seasonal = TRUE), h = input$fh)
-      }, error = function(e) {
-        forecast(auto.arima(ts_clean_final(), seasonal = FALSE), h = input$fh)
-      })
-    }
-  })
-  
-  best_model_name <- reactive({
-    req(accuracy_summary())
+
+  output$kesimpulan_individual <- renderUI({
     df <- accuracy_summary()
-    df_valid <- df[!is.na(df$MAPE), ]
-    if (nrow(df_valid) == 0) return(NULL)
-    df_valid$Metode[which.min(df_valid$MAPE)]
+    if (nrow(df) == 0) return(NULL)
+    mods <- holdout_models()
+    best_key <- best_model_type()
+
+    desc_map <- list(
+      SES = "Model SES mengasumsikan data stasioner di sekitar level tanpa tren maupun pola musiman.",
+      DES = "Model DES (Holt's Linear) menangkap komponen level dan tren linier tanpa pola musiman.",
+      TES = "Model TES (Holt-Winters) memodelkan level, tren, dan variasi musiman secara simultan.",
+      ARIMA = "Model ARIMA/SARIMA memodelkan autokorelasi, differencing, dan moving average secara statistik."
+    )
+
+    items <- lapply(seq_len(nrow(df)), function(i) {
+      k <- df$Key[i]
+      mape_val <- round(df$MAPE[i], 2)
+      is_best <- identical(k, best_key)
+      fb_note <- if (isTRUE(df$Fallback[i])) {
+        paste0("<span class='fallback-badge'>Fallback: ", df$Model_Aktual[i], "</span>")
+      } else ""
+
+      # Pita interpretasi MAPE standar
+      tier_badge <- if (!is.finite(mape_val)) {
+        "<span class='label label-default'>Tidak Valid</span>"
+      } else if (mape_val < 10) {
+        "<span class='label label-success'>Sangat Akurat (&lt;10%)</span>"
+      } else if (mape_val < 20) {
+        "<span class='label label-info'>Baik (10–20%)</span>"
+      } else if (mape_val < 50) {
+        "<span class='label label-warning'>Cukup (20–50%)</span>"
+      } else {
+        "<span class='label label-danger'>Lemah (&gt;50%)</span>"
+      }
+
+      best_tag <- if (is_best) " <span class='label label-primary'><i class='fa fa-trophy'></i> Peringkat 1</span>" else ""
+      fb_reason <- if (isTRUE(df$Fallback[i]) && !is.null(mods[[k]]$fallback_reason)) {
+        paste0("<div style='font-size: 12px; color: #B45309; margin-top: 4px;'>", icon("info-circle"), " ", mods[[k]]$fallback_reason, "</div>")
+      } else ""
+
+      paste0(
+        "<div class='list-group-item-dark'>",
+        "  <div style='display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px;'>",
+        "    <span><b>", df$Metode[i], "</b>", fb_note, "</span>",
+        "    <span>MAPE: <span class='badge bg-blue'>", mape_val, "%</span> &nbsp;", tier_badge, best_tag, "</span>",
+        "  </div>",
+        "  <div style='font-size: 12.5px; color: #6E6E73; margin-top: 6px;'>", desc_map[[k]], "</div>",
+        fb_reason,
+        "</div>"
+      )
+    })
+    HTML(paste0("<div style='margin-bottom: 0;'>", paste(items, collapse = ""), "</div>"))
   })
-  
-  best_model_type <- reactive({
-    req(best_model_name())
-    name <- best_model_name()
-    if (grepl("SES", name)) return("SES")
-    if (grepl("DES", name)) return("DES")
-    if (grepl("TES", name)) return("TES")
-    if (grepl("ARIMA", name)) return("ARIMA")
-    return(NULL)
+
+  output$kesimpulan_global <- renderUI({
+    df <- accuracy_summary()
+    df_valid <- df[is.finite(df$MAPE) & is.finite(df$RMSE), ]
+    if (nrow(df_valid) == 0) return(HTML("<p style='color: #48484A;'>Pilih minimal satu metode di sidebar.</p>"))
+
+    idx_mape <- which.min(df_valid$MAPE)
+    idx_rmse <- which.min(df_valid$RMSE)
+    best_mape_name <- df_valid$Metode[idx_mape]
+    best_rmse_name <- df_valid$Metode[idx_rmse]
+
+    sintesis <- if (best_mape_name == best_rmse_name) {
+      paste0(
+        "Terjadi <b>konsensus mutlak</b>: metode <b>", best_mape_name,
+        "</b> unggul baik pada persentase galat (MAPE = <b>", round(df_valid$MAPE[idx_mape], 2),
+        "%</b>) maupun skala galat riil (RMSE = <b>", format(round(df_valid$RMSE[idx_rmse], 2), big.mark = ","), "</b>)."
+      )
+    } else {
+      paste0(
+        "Terdapat <i>trade-off</i> metrik: <b>", best_mape_name,
+        "</b> terbaik berdasarkan MAPE (<b>", round(df_valid$MAPE[idx_mape], 2),
+        "%</b>), sedangkan <b>", best_rmse_name,
+        "</b> terbaik dalam menekan galat besar berdasarkan RMSE (<b>", format(round(df_valid$RMSE[idx_rmse], 2), big.mark = ","), "</b>)."
+      )
+    }
+
+    HTML(paste0(
+      "<h4 style='margin-top: 0; font-weight: 700; color: #1D1D1F;'>Rekomendasi Keputusan Akhir untuk [", input$selected_y, "]</h4>",
+      "<div class='callout callout-success' style='padding: 14px 16px; margin-bottom: 12px;'>",
+      "  <p style='margin: 0; font-size: 14px;'>", sintesis, "</p>",
+      "</div>",
+      "<p style='color: #48484A; font-size: 13px; margin-bottom: 0;'>Gunakan zoom &amp; range slider pada grafik validasi di bawah untuk memeriksa seberapa presisi garis proyeksi mengikuti data testing (garis kuning).</p>"
+    ))
   })
-  
-  # DITAMBAHKAN PENGAMAN: Fungsi pembantu manual ribbon untuk ggplotly
+
+  output$comparison_plot <- renderPlotly({
+    req(ts_train(), ts_test(), holdout_models(), input$selected_y)
+    mods <- holdout_models()
+
+    p <- autoplot(ts_train(), series = "Data Training", linewidth = 0.9) +
+      autolayer(ts_test(), series = "Data Testing (Aktual)", linewidth = 0.95)
+
+    warna <- c("Data Training" = PALETTE_MODELS$actual, "Data Testing (Aktual)" = PALETTE_MODELS$testing)
+    series_labels <- c("SES" = "Ramalan SES", "DES" = "Ramalan DES", "TES" = "Ramalan TES", "ARIMA" = "Ramalan ARIMA")
+
+    for (m in names(mods)) {
+      if (!is.null(mods[[m]]$fc)) {
+        lbl <- series_labels[[m]]
+        p <- p + autolayer(mods[[m]]$fc$mean, series = lbl, linewidth = 0.9)
+        warna[[lbl]] <- PALETTE_MODELS[[m]]
+      }
+    }
+
+    p_gg <- p + theme_foresight() +
+      labs(title = paste("Uji Validasi Model pada Variabel:", input$selected_y),
+           x = "Waktu", y = "Nilai", color = "Komponen") +
+      scale_color_manual(values = warna)
+
+    ggplotly(p_gg) %>%
+      layout(
+        paper_bgcolor = "rgba(0,0,0,0)",
+        plot_bgcolor  = "rgba(0,0,0,0)",
+        hovermode     = "x unified",
+        legend        = list(font = list(color = "#3A3A3C")),
+        xaxis         = list(color = "#3A3A3C", rangeslider = list(visible = TRUE)),
+        yaxis         = list(color = "#3A3A3C")
+      ) %>%
+      config(displaylogo = FALSE, modeBarButtonsToRemove = c("lasso2d", "select2d"))
+  })
+
+  # ============================================================================
+  # PROYEKSI MASA DEPAN & GOAL SEEKING
+  # ============================================================================
   add_forecast_ribbon <- function(p_obj, fc_obj) {
     tryCatch({
       times <- as.numeric(time(fc_obj$mean))
-      lower_80 <- as.numeric(fc_obj$lower[, "80%"])
-      upper_80 <- as.numeric(fc_obj$upper[, "80%"])
-      lower_95 <- as.numeric(fc_obj$lower[, "95%"])
-      upper_95 <- as.numeric(fc_obj$upper[, "95%"])
-      
+      lower_80 <- as.numeric(fc_obj$lower[, 1])
+      upper_80 <- as.numeric(fc_obj$upper[, 1])
+      lower_95 <- as.numeric(fc_obj$lower[, 2])
+      upper_95 <- as.numeric(fc_obj$upper[, 2])
+
       ribbon_df <- data.frame(
-        time = times,
-        lower_80 = lower_80,
-        upper_80 = upper_80,
-        lower_95 = lower_95,
-        upper_95 = upper_95
+        time = times, lower_80 = lower_80, upper_80 = upper_80,
+        lower_95 = lower_95, upper_95 = upper_95
       )
-      
-      p_obj <- p_obj + 
-        geom_ribbon(data = ribbon_df, aes(x = time, ymin = lower_95, ymax = upper_95), 
-                    fill = "#17a2b8", alpha = 0.15, inherit.aes = FALSE, show.legend = FALSE) +
-        geom_ribbon(data = ribbon_df, aes(x = time, ymin = lower_80, ymax = upper_80), 
-                    fill = "#17a2b8", alpha = 0.25, inherit.aes = FALSE, show.legend = FALSE)
-      return(p_obj)
-    }, error = function(e) {
-      tryCatch({
-        times <- as.numeric(time(fc_obj$mean))
-        lower_80 <- as.numeric(fc_obj$lower[, 1])
-        upper_80 <- as.numeric(fc_obj$upper[, 1])
-        lower_95 <- as.numeric(fc_obj$lower[, 2])
-        upper_95 <- as.numeric(fc_obj$upper[, 2])
-        
-        ribbon_df <- data.frame(
-          time = times,
-          lower_80 = lower_80,
-          upper_80 = upper_80,
-          lower_95 = lower_95,
-          upper_95 = upper_95
-        )
-        
-        p_obj <- p_obj + 
-          geom_ribbon(data = ribbon_df, aes(x = time, ymin = lower_95, ymax = upper_95), 
-                      fill = "#17a2b8", alpha = 0.15, inherit.aes = FALSE, show.legend = FALSE) +
-          geom_ribbon(data = ribbon_df, aes(x = time, ymin = lower_80, ymax = upper_80), 
-                      fill = "#17a2b8", alpha = 0.25, inherit.aes = FALSE, show.legend = FALSE)
-        return(p_obj)
-      }, error = function(err) {
-        return(p_obj)
-      })
-    })
+      p_obj +
+        geom_ribbon(data = ribbon_df, aes(x = time, ymin = lower_95, ymax = upper_95),
+                    fill = "#007AFF", alpha = 0.14, inherit.aes = FALSE, show.legend = FALSE) +
+        geom_ribbon(data = ribbon_df, aes(x = time, ymin = lower_80, ymax = upper_80),
+                    fill = "#007AFF", alpha = 0.25, inherit.aes = FALSE, show.legend = FALSE)
+    }, error = function(e) p_obj)
   }
 
-  # DITAMBAHKAN PENGAMAN: Future prediction plot with shaded confidence bands for the best model
   output$future_plot <- renderPlotly({
-    req(ts_clean_final(), input$selected_methods, input$selected_y)
-    
-    # Base historical plot
-    p <- autoplot(ts_clean_final(), series = "Data Historis (Aktual)", size = 1)
-    warna_grafik <- c("Data Historis (Aktual)" = "black")
-    
-    best_type <- tryCatch({ best_model_type() }, error = function(e) NULL)
-    
-    # Overlay forecasts using forecast mean (simple ts object) to ensure compatibility with ggplotly
-    if ("SES" %in% input$selected_methods && !is.null(model_ses_full())) {
-      p <- p + autolayer(model_ses_full()$mean, series = "Proyeksi SES", size = 1)
-      warna_grafik <- c(warna_grafik, "Proyeksi SES" = "red")
-      if (identical(best_type, "SES")) {
-        p <- add_forecast_ribbon(p, model_ses_full())
+    req(ts_model_input(), full_models(), input$selected_y)
+    mods <- full_models()
+    best_type <- best_model_type()
+
+    p <- autoplot(ts_model_input(), series = "Data Historis", linewidth = 0.9)
+    warna <- c("Data Historis" = PALETTE_MODELS$actual)
+    series_labels <- c("SES" = "Proyeksi SES", "DES" = "Proyeksi DES", "TES" = "Proyeksi TES", "ARIMA" = "Proyeksi ARIMA")
+
+    for (m in names(mods)) {
+      if (!is.null(mods[[m]]$fc)) {
+        lbl <- series_labels[[m]]
+        p <- p + autolayer(mods[[m]]$fc$mean, series = lbl, linewidth = 0.95)
+        warna[[lbl]] <- PALETTE_MODELS[[m]]
+        if (identical(best_type, m)) {
+          p <- add_forecast_ribbon(p, mods[[m]]$fc)
+        }
       }
     }
-    
-    if ("DES" %in% input$selected_methods && !is.null(model_des_full())) {
-      p <- p + autolayer(model_des_full()$mean, series = "Proyeksi DES", size = 1)
-      warna_grafik <- c(warna_grafik, "Proyeksi DES" = "blue")
-      if (identical(best_type, "DES")) {
-        p <- add_forecast_ribbon(p, model_des_full())
-      }
-    }
-    
-    if ("TES" %in% input$selected_methods && !is.null(model_tes_full())) {
-      p <- tryCatch({
-        p + autolayer(model_tes_full()$mean, series = "Proyeksi TES", size = 1)
-      }, error = function(e) { p })
-      warna_grafik <- c(warna_grafik, "Proyeksi TES" = "green")
-      if (identical(best_type, "TES")) {
-        p <- tryCatch({ add_forecast_ribbon(p, model_tes_full()) }, error = function(e) { p })
-      }
-    }
-    
-    if ("ARIMA" %in% input$selected_methods && !is.null(model_arima_full())) {
-      p <- p + autolayer(model_arima_full()$mean, series = "Proyeksi ARIMA/SARIMA", size = 1)
-      warna_grafik <- c(warna_grafik, "Proyeksi ARIMA/SARIMA" = "purple")
-      if (identical(best_type, "ARIMA")) {
-        p <- add_forecast_ribbon(p, model_arima_full())
-      }
-    }
-    
-    # DITAMBAHKAN PENGAMAN: Draw target path overlay if requested
+
+    # Garis Target Overlay mengacu ke model terbaik (konsisten dengan Goal Seeking)
     p <- tryCatch({
       if (isTRUE(input$show_target_path) && !is.null(input$target_value) && !is.null(input$target_step)) {
-        df_hist <- v$data
-        y_vals <- df_hist[[input$selected_y]]
-        n_hist <- length(y_vals)
-        last_val <- y_vals[n_hist]
-        
-        fc_obj <- NULL
-        if ("SES" %in% input$selected_methods && !is.null(model_ses_full())) {
-          fc_obj <- model_ses_full()
-        } else if ("DES" %in% input$selected_methods && !is.null(model_des_full())) {
-          fc_obj <- model_des_full()
-        } else if ("TES" %in% input$selected_methods && !is.null(model_tes_full())) {
-          fc_obj <- model_tes_full()
-        } else if ("ARIMA" %in% input$selected_methods && !is.null(model_arima_full())) {
-          fc_obj <- model_arima_full()
-        }
-        
-        if (!is.null(fc_obj)) {
-          times_fc <- time(fc_obj$mean)
-          times_hist <- time(ts_clean_final())
-          
-          last_time <- times_hist[length(times_hist)]
-          target_time <- times_fc[input$target_step]
-          
+        ref_fc <- if (!is.null(best_type) && !is.null(mods[[best_type]]$fc)) mods[[best_type]]$fc else mods[[1]]$fc
+        if (!is.null(ref_fc) && input$target_step <= length(ref_fc$mean)) {
+          times_hist <- as.numeric(time(ts_model_input()))
+          times_fc <- as.numeric(time(ref_fc$mean))
+          y_hist <- as.numeric(ts_model_input())
+
           target_df <- data.frame(
-            time = c(last_time, target_time),
-            value = c(last_val, input$target_value)
+            time = c(times_hist[length(times_hist)], times_fc[input$target_step]),
+            value = c(y_hist[length(y_hist)], input$target_value)
           )
-          
-          p <- p + 
-            geom_line(data = target_df, aes(x = time, y = value), 
-                      color = "#ff9800", linetype = "dashed", size = 1.2, inherit.aes = FALSE) +
-            geom_point(data = target_df[2, ], aes(x = time, y = value), 
-                       color = "#e65100", size = 4, inherit.aes = FALSE)
+          p <- p +
+            geom_line(data = target_df, aes(x = time, y = value),
+                      color = "#F5B83D", linetype = "dashed", linewidth = 1.1, inherit.aes = FALSE) +
+            geom_point(data = target_df[2, , drop = FALSE], aes(x = time, y = value),
+                       color = "#F5B83D", size = 3.5, inherit.aes = FALSE)
         }
       }
       p
-    }, error = function(e) {
-      p
-    })
-    
-    p_gg <- p + theme_minimal() +
-      labs(title = paste("Proyeksi Masa Depan untuk:", input$selected_y), 
-           x = "Tahun", y = "Nilai", color = "Model") +
-      scale_color_manual(values = warna_grafik)
-    
-    # DITAMBAHKAN PENGAMAN: Disable zoom/pan and hide modebar
-    ggplotly(p_gg) %>% 
+    }, error = function(e) p)
+
+    p_gg <- p + theme_foresight() +
+      labs(title = paste("Proyeksi Masa Depan untuk:", input$selected_y),
+           x = "Waktu", y = "Nilai", color = "Model") +
+      scale_color_manual(values = warna)
+
+    ggplotly(p_gg) %>%
       layout(
-        hovermode = "x unified",
-        xaxis = list(fixedrange = TRUE),
-        yaxis = list(fixedrange = TRUE)
+        paper_bgcolor = "rgba(0,0,0,0)",
+        plot_bgcolor  = "rgba(0,0,0,0)",
+        hovermode     = "x unified",
+        legend        = list(font = list(color = "#3A3A3C")),
+        xaxis         = list(color = "#3A3A3C", rangeslider = list(visible = TRUE)),
+        yaxis         = list(color = "#3A3A3C")
       ) %>%
-      config(displayModeBar = FALSE)
+      config(displaylogo = FALSE, modeBarButtonsToRemove = c("lasso2d", "select2d"))
   })
-  
-  # DITAMBAHKAN PENGAMAN: Future projection table reactive
+
   future_data_df <- reactive({
-    req(input$selected_methods, input$selected_y, input$fh)
-    
-    # Extract times using first active model
-    fc_obj <- NULL
-    if ("SES" %in% input$selected_methods && !is.null(model_ses_full())) {
-      fc_obj <- model_ses_full()
-    } else if ("DES" %in% input$selected_methods && !is.null(model_des_full())) {
-      fc_obj <- model_des_full()
-    } else if ("TES" %in% input$selected_methods && !is.null(model_tes_full())) {
-      fc_obj <- model_tes_full()
-    } else if ("ARIMA" %in% input$selected_methods && !is.null(model_arima_full())) {
-      fc_obj <- model_arima_full()
-    }
-    
-    req(fc_obj)
-    
-    times <- time(fc_obj$mean)
+    req(full_models(), input$freq_choice)
+    mods <- full_models()
+    valid_mods <- Filter(function(x) !is.null(x$fc), mods)
+    req(length(valid_mods) > 0)
+
+    fc_ref <- valid_mods[[1]]$fc
+    times <- time(fc_ref$mean)
     v_freq <- as.numeric(input$freq_choice)
     years <- floor(times)
-    
-    months_indo <- c("Januari", "Februari", "Maret", "April", "Mei", "Juni", 
-                     "Juli", "Agustus", "September", "Oktober", "November", "Desember")
-    
-    if (v_freq == 12) {
-      m_indices <- round((times - years) * 12) + 1
-      m_indices[m_indices < 1] <- 1
-      m_indices[m_indices > 12] <- 12
-      month_names <- months_indo[m_indices]
+
+    period_names <- if (v_freq == 12) {
+      m_idx <- pmin(12, pmax(1, round((times - years) * 12) + 1))
+      MONTHS_ID[m_idx]
     } else if (v_freq == 52) {
-      w_indices <- round((times - years) * 52) + 1
-      month_names <- paste0("Minggu-", w_indices)
+      w_idx <- round((times - years) * 52) + 1
+      paste0("Minggu-", w_idx)
     } else {
-      month_names <- "-"
+      rep("-", length(times))
     }
-    
-    df <- data.frame(
-      Tahun = as.character(years),
-      Bulan = month_names,
-      stringsAsFactors = FALSE
-    )
-    
-    if ("SES" %in% input$selected_methods && !is.null(model_ses_full())) {
-      df$Proyeksi_SES <- round(as.numeric(model_ses_full()$mean), 2)
+
+    df <- data.frame(Tahun = as.character(years), Periode = period_names, stringsAsFactors = FALSE)
+    for (m in names(valid_mods)) {
+      df[[paste0("Proyeksi_", m)]] <- round(as.numeric(valid_mods[[m]]$fc$mean), 2)
     }
-    if ("DES" %in% input$selected_methods && !is.null(model_des_full())) {
-      df$Proyeksi_DES <- round(as.numeric(model_des_full()$mean), 2)
-    }
-    if ("TES" %in% input$selected_methods && !is.null(model_tes_full())) {
+
+    best_type <- best_model_type()
+    if (!is.null(best_type) && !is.null(valid_mods[[best_type]])) {
+      best_fc <- valid_mods[[best_type]]$fc
       tryCatch({
-        df$Proyeksi_TES <- round(as.numeric(model_tes_full()$mean), 2)
-      }, error = function(e) {
-        df$Proyeksi_TES <- NA
-      })
+        df[[paste0("Bawah_80_(", best_type, ")")]] <- round(as.numeric(best_fc$lower[, 1]), 2)
+        df[[paste0("Atas_80_(", best_type, ")")]]  <- round(as.numeric(best_fc$upper[, 1]), 2)
+        df[[paste0("Bawah_95_(", best_type, ")")]] <- round(as.numeric(best_fc$lower[, 2]), 2)
+        df[[paste0("Atas_95_(", best_type, ")")]]  <- round(as.numeric(best_fc$upper[, 2]), 2)
+      }, error = function(e) {})
     }
-    if ("ARIMA" %in% input$selected_methods && !is.null(model_arima_full())) {
-      df$Proyeksi_ARIMA <- round(as.numeric(model_arima_full()$mean), 2)
-    }
-    
-    # Add bounds of the best model
-    best_type <- tryCatch({ best_model_type() }, error = function(e) NULL)
-    if (!is.null(best_type)) {
-      best_fc <- NULL
-      if (best_type == "SES" && "SES" %in% input$selected_methods) best_fc <- model_ses_full()
-      if (best_type == "DES" && "DES" %in% input$selected_methods) best_fc <- model_des_full()
-      if (best_type == "TES" && "TES" %in% input$selected_methods) best_fc <- model_tes_full()
-      if (best_type == "ARIMA" && "ARIMA" %in% input$selected_methods) best_fc <- model_arima_full()
-      
-      if (!is.null(best_fc)) {
-        tryCatch({
-          df$Bawah_80 <- round(as.numeric(best_fc$lower[, "80%"]), 2)
-          df$Atas_80 <- round(as.numeric(best_fc$upper[, "80%"]), 2)
-          df$Bawah_95 <- round(as.numeric(best_fc$lower[, "95%"]), 2)
-          df$Atas_95 <- round(as.numeric(best_fc$upper[, "95%"]), 2)
-          
-          colnames(df)[colnames(df) == "Bawah_80"] <- paste0("Bawah_80_(", best_type, ")")
-          colnames(df)[colnames(df) == "Atas_80"] <- paste0("Atas_80_(", best_type, ")")
-          colnames(df)[colnames(df) == "Bawah_95"] <- paste0("Bawah_95_(", best_type, ")")
-          colnames(df)[colnames(df) == "Atas_95"] <- paste0("Atas_95_(", best_type, ")")
-        }, error = function(e) {
-          tryCatch({
-            df$Bawah_80 <- round(as.numeric(best_fc$lower[, 1]), 2)
-            df$Atas_80 <- round(as.numeric(best_fc$upper[, 1]), 2)
-            df$Bawah_95 <- round(as.numeric(best_fc$lower[, 2]), 2)
-            df$Atas_95 <- round(as.numeric(best_fc$upper[, 2]), 2)
-            
-            colnames(df)[colnames(df) == "Bawah_80"] <- paste0("Bawah_80_(", best_type, ")")
-            colnames(df)[colnames(df) == "Atas_80"] <- paste0("Atas_80_(", best_type, ")")
-            colnames(df)[colnames(df) == "Bawah_95"] <- paste0("Bawah_95_(", best_type, ")")
-            colnames(df)[colnames(df) == "Atas_95"] <- paste0("Atas_95_(", best_type, ")")
-          }, error = function(err) {})
-        })
-      }
-    }
-    
-    return(df)
+    df
   })
-  
+
   output$future_table <- renderDT({
     req(future_data_df())
-    datatable(future_data_df(), 
-              rownames = FALSE, 
-              options = list(
-                pageLength = 12, 
-                dom = 'tp', 
-                scrollX = TRUE,
-                initComplete = JS(
-                  "function(settings, json) {",
-                  "$(this.api().table().header()).css({'background-color': '#0073b7', 'color': '#fff', 'font-weight': 'bold'});",
-                  "}"
-                )
-              ))
+    datatable(
+      future_data_df(),
+      rownames = FALSE,
+      options = list(
+        pageLength = 12,
+        dom = "tp",
+        scrollX = TRUE,
+        initComplete = JS(
+          "function(settings, json) {",
+          "$(this.api().table().header()).css({'background-color': '#F5F5F7', 'color': '#1D1D1F', 'font-weight': '700'});",
+          "}"
+        )
+      )
+    )
   })
-  
+
   output$download_future_csv <- downloadHandler(
-    filename = function() {
-      paste0("proyeksi_masa_depan_", Sys.Date(), ".csv")
-    },
+    filename = function() paste0("proyeksi_masa_depan_", Sys.Date(), ".csv"),
     content = function(file) {
       req(future_data_df())
       write.csv(future_data_df(), file, row.names = FALSE)
     }
   )
-  
-  # DITAMBAHKAN PENGAMAN: Residual plots and Ljung-Box test
-  output$acf_plot <- renderPlot({
-    req(input$diag_model_choice)
-    model_choice <- input$diag_model_choice
-    res <- NULL
-    
-    if (model_choice == "SES") {
-      req(model_ses())
-      res <- model_ses()$residuals
-    } else if (model_choice == "DES") {
-      req(model_des())
-      res <- model_des()$residuals
-    } else if (model_choice == "TES") {
-      req(model_tes())
-      res <- model_tes()$residuals
-    } else if (model_choice == "ARIMA") {
-      req(model_arima())
-      res <- model_arima()$residuals
-    }
-    
-    req(res)
-    ggAcf(res) + theme_minimal() + labs(title = paste("ACF Sisaan Model", model_choice))
-  })
-  
-  output$pacf_plot <- renderPlot({
-    req(input$diag_model_choice)
-    model_choice <- input$diag_model_choice
-    res <- NULL
-    
-    if (model_choice == "SES") {
-      req(model_ses())
-      res <- model_ses()$residuals
-    } else if (model_choice == "DES") {
-      req(model_des())
-      res <- model_des()$residuals
-    } else if (model_choice == "TES") {
-      req(model_tes())
-      res <- model_tes()$residuals
-    } else if (model_choice == "ARIMA") {
-      req(model_arima())
-      res <- model_arima()$residuals
-    }
-    
-    req(res)
-    ggPacf(res) + theme_minimal() + labs(title = paste("PACF Sisaan Model", model_choice))
-  })
-  
-  output$ljung_box_result <- renderUI({
-    req(input$diag_model_choice)
-    model_choice <- input$diag_model_choice
-    res <- NULL
-    
-    if (model_choice == "SES") {
-      req(model_ses())
-      res <- model_ses()$residuals
-    } else if (model_choice == "DES") {
-      req(model_des())
-      res <- model_des()$residuals
-    } else if (model_choice == "TES") {
-      req(model_tes())
-      res <- model_tes()$residuals
-    } else if (model_choice == "ARIMA") {
-      req(model_arima())
-      res <- model_arima()$residuals
-    }
-    
-    if (is.null(res)) {
-      return(HTML("<div style='color: #d39e00; font-weight: bold;'>Sisaan model tidak tersedia.</div>"))
-    }
-    
-    res <- na.omit(res)
-    if (length(res) < 5) {
-      return(HTML("<div style='color: #d39e00; font-weight: bold;'>Data sisaan terlalu sedikit untuk uji Ljung-Box.</div>"))
-    }
-    
-    v_freq <- as.numeric(input$freq_choice)
-    lag_val <- if (v_freq > 1) 2 * v_freq else 10
-    lag_val <- min(lag_val, length(res) - 1)
-    
-    test_res <- tryCatch({
-      Box.test(res, lag = lag_val, type = "Ljung-Box")
-    }, error = function(e) {
-      NULL
-    })
-    
-    if (is.null(test_res)) {
-      return(HTML("<div style='color: #d39e00; font-weight: bold;'>Gagal menjalankan Uji Ljung-Box.</div>"))
-    }
-    
-    pval <- test_res$p.value
-    stat_val <- test_res$statistic
-    
-    if (pval >= 0.05) {
-      status_html <- "<span style='color: #137333; font-weight: bold; font-size: 16px;'>✅ Sisaan Bersifat Independen (White Noise)</span>"
-      bg_color <- "#e6f4ea"
-      border_color <- "#137333"
-      conclusion_text <- "Nilai p-value &ge; 0.05 menunjukkan bahwa sisaan model <b>bersifat independen</b> (tidak memiliki autokorelasi yang signifikan). Model telah berhasil menangkap sebagian besar pola informasi dalam data historis, sehingga ramalan dinilai <b>sangat layak dan akurat</b>."
-    } else {
-      status_html <- "<span style='color: #c5221f; font-weight: bold; font-size: 16px;'>⚠️ Sisaan Mengandung Autokorelasi (Bukan White Noise)</span>"
-      bg_color <- "#fce8e6"
-      border_color <- "#c5221f"
-      conclusion_text <- "Nilai p-value < 0.05 menunjukkan bahwa sisaan model <b>masih memiliki autokorelasi</b> yang signifikan. Terdapat pola informasi terstruktur yang belum tertangkap sepenuhnya oleh model. Disarankan untuk mencoba metode lain (misalnya beralih ke ARIMA dengan lag/order yang disesuaikan) untuk mengoptimalkan hasil."
-    }
-    
-    HTML(paste0(
-      "<div class='alert-card' style='border: 1px solid ", border_color, "; padding: 15px; border-radius: 8px; background-color: ", bg_color, "; margin-top: 10px;'>",
-      "  <h4 style='margin-top: 0; font-weight: 600; color: #333;'>Hasil Uji Ljung-Box (Lag = ", lag_val, "):</h4>",
-      "  <table style='width: 100%; max-width: 500px; margin-bottom: 10px; border-collapse: collapse;'>",
-      "    <tr><td style='padding: 4px 0; color: #5f6368;'>Statistik Uji (Chi-Square):</td><td style='font-weight: 500;'>", round(stat_val, 4), "</td></tr>",
-      "    <tr><td style='padding: 4px 0; color: #5f6368;'>p-value:</td><td style='font-weight: 500;'>", round(pval, 4), "</td></tr>",
-      "  </table>",
-      "  <div style='font-size: 15px; margin-top: 10px;'>Kesimpulan Uji: ", status_html, "</div>",
-      "  <p style='margin-top: 10px; font-size: 13px; line-height: 1.5; color: #333;'>", conclusion_text, "</p>",
-      "</div>"
-    ))
+
+  # ============================================================================
+  # DIAGNOSTIK RESIDUAL (TERPUSAT)
+  # ============================================================================
+  diag_residuals <- reactive({
+    req(input$diag_model_choice, holdout_models())
+    mods <- holdout_models()
+    item <- mods[[input$diag_model_choice]]
+    if (is.null(item) || is.null(item$fc)) return(NULL)
+    item$fc$residuals
   })
 
-  # DITAMBAHKAN PENGAMAN: Goal Seeking Inputs dynamic renderer
-  output$goal_seeking_inputs <- renderUI({
-    req(v$data, input$selected_y, input$fh)
-    df <- v$data
-    y_vals <- df[[input$selected_y]]
-    last_val <- y_vals[length(y_vals)]
-    
-    # default target is 15% higher than last value
-    default_target <- round(last_val * 1.15, 2)
-    
-    tagList(
-      numericInput("target_value", "Target Nilai Pencapaian:", value = default_target),
-      sliderInput("target_step", "Horizon Target (Periode Ke-):", min = 1, max = input$fh, value = input$fh, step = 1),
-      checkboxInput("show_target_path", "Tampilkan Target di Grafik Proyeksi", value = TRUE),
-      bsTooltip("target_value", "Masukkan nilai target yang ingin Anda capai pada periode waktu tertentu di masa depan.", placement = "top", trigger = "hover"),
-      bsTooltip("target_step", "Tentukan periode waktu di masa depan (dari horizon peramalan) untuk mencapai target tersebut.", placement = "top", trigger = "hover")
+  output$acf_plot <- renderPlot({
+    res <- diag_residuals()
+    validate(need(!is.null(res), "Pilih model yang aktif di sidebar untuk melihat ACF residual."))
+    ggAcf(res) + theme_foresight() + labs(title = paste("ACF Sisaan Model", input$diag_model_choice))
+  }, bg = "transparent")
+
+  output$pacf_plot <- renderPlot({
+    res <- diag_residuals()
+    validate(need(!is.null(res), "Pilih model yang aktif di sidebar untuk melihat PACF residual."))
+    ggPacf(res) + theme_foresight() + labs(title = paste("PACF Sisaan Model", input$diag_model_choice))
+  }, bg = "transparent")
+
+  output$ljung_box_result <- renderUI({
+    res <- diag_residuals()
+    if (is.null(res)) {
+      return(build_result_callout(
+        title = "Hasil Uji Ljung-Box",
+        is_ok = FALSE,
+        status_label = "Sisaan model tidak tersedia",
+        metrics_rows = list("Catatan" = "Pastikan model terpilih aktif di sidebar."),
+        conclusion_html = "Aktifkan metode terkait pada panel konfigurasi model."
+      ))
+    }
+
+    res <- na.omit(res)
+    if (length(res) < 5) {
+      return(HTML("<div style='color: #F5B83D; font-weight: 600;'>Data sisaan terlalu sedikit untuk uji Ljung-Box.</div>"))
+    }
+
+    v_freq <- as.numeric(input$freq_choice)
+    lag_val <- min(if (v_freq > 1) 2 * v_freq else 10, length(res) - 1)
+    test_res <- tryCatch(Box.test(res, lag = lag_val, type = "Ljung-Box"), error = function(e) NULL)
+    if (is.null(test_res)) return(NULL)
+
+    pval <- test_res$p.value
+    is_wn <- pval >= 0.05
+
+    build_result_callout(
+      title = paste0("Hasil Uji Ljung-Box (Lag = ", lag_val, ")"),
+      is_ok = is_wn,
+      status_label = if (is_wn) "Sisaan Independen (White Noise)" else "Sisaan Mengandung Autokorelasi",
+      metrics_rows = list(
+        "Statistik Chi-Square" = round(test_res$statistic, 4),
+        "p-value" = round(pval, 4)
+      ),
+      conclusion_html = if (is_wn) {
+        "Nilai <b>p-value &ge; 0.05</b> menunjukkan tidak ada autokorelasi signifikan yang tersisa pada residual (memenuhi asumsi white noise; catatan: tetap evaluasi metrik akurasi MAPE/RMSE pada data testing)."
+      } else {
+        "Nilai <b>p-value &lt; 0.05</b> menunjukkan masih ada pola autokorelasi pada sisaan. Pertimbangkan metode lain atau penyesuaian order ARIMA."
+      }
     )
   })
-  
-  # DITAMBAHKAN PENGAMAN: Goal Seeking Results & Feasibility Analysis renderer
+
+  # ============================================================================
+  # GOAL SEEKING & GROWTH PLANNER (TANPA RESET INPUT SAAT EDIT)
+  # ============================================================================
+  output$goal_seeking_inputs <- renderUI({
+    req(v$data, input$selected_y)
+    y_vals <- isolate(v$data[[input$selected_y]])
+    last_val <- y_vals[length(y_vals)]
+    default_target <- if (!is.na(last_val) && last_val > 0) round(last_val * 1.15, 2) else 1000
+    max_h <- isolate(valid_fh())
+
+    tagList(
+      numericInput("target_value", "Target Nilai Pencapaian:", value = default_target),
+      sliderInput("target_step", "Horizon Target (Periode Ke-):", min = 1, max = max_h, value = max_h, step = 1),
+      checkboxInput("show_target_path", "Tampilkan Garis Target di Grafik Proyeksi", value = TRUE),
+      bsTooltip("target_value", "Masukkan nilai target yang ingin dicapai pada periode tertentu.", placement = "top", trigger = "hover"),
+      bsTooltip("target_step", "Periode masa depan tempat target tersebut ingin dicapai.", placement = "top", trigger = "hover")
+    )
+  })
+
+  observeEvent(valid_fh(), {
+    req(input$target_step)
+    max_h <- valid_fh()
+    new_val <- min(input$target_step, max_h)
+    updateSliderInput(session, "target_step", max = max_h, value = new_val)
+  })
+
   output$goal_seeking_results <- renderUI({
     req(v$data, input$selected_y, input$target_value, input$target_step, input$freq_choice)
-    
-    df <- v$data
-    y_vals <- df[[input$selected_y]]
+
+    y_vals <- v$data[[input$selected_y]]
     n_hist <- length(y_vals)
     last_val <- y_vals[n_hist]
-    
     target_val <- input$target_value
     h <- input$target_step
-    
+
     if (is.null(last_val) || is.na(last_val) || last_val <= 0 || is.na(target_val) || target_val <= 0) {
-      return(HTML("<div style='color: #ffffff;'>Masukkan target nilai yang valid (harus lebih besar dari 0).</div>"))
+      return(HTML("<div style='color: #F5B83D;'>Masukkan target nilai yang valid (lebih besar dari 0).</div>"))
     }
-    
-    # Calculate required growth rate per period
-    req_growth <- (target_val / last_val)^(1/h) - 1
-    req_growth_pct <- req_growth * 100
-    
-    # Calculate historical growth rates and volatility
-    hist_diffs <- diff(y_vals)
-    hist_pct_changes <- hist_diffs / y_vals[-n_hist]
-    hist_pct_changes <- hist_pct_changes[is.finite(hist_pct_changes)]
-    
-    avg_hist_growth <- mean(hist_pct_changes, na.rm = TRUE)
-    volatility <- sd(hist_pct_changes, na.rm = TRUE)
-    if (is.na(volatility) || volatility == 0) volatility <- 0.05
-    if (is.na(avg_hist_growth)) avg_hist_growth <- 0
-    
-    diff_from_avg <- abs(req_growth - avg_hist_growth)
-    
-    if (diff_from_avg <= volatility) {
-      feasibility <- "Sangat Realistis (Sesuai Tren Historis)"
-      feasibility_color <- "#28a745"
-      feasibility_bg <- "rgba(40, 167, 69, 0.15)"
-      feasibility_border <- "rgba(40, 167, 69, 0.45)"
-      feasibility_desc <- "Target ini berada di dalam batas variasi normal data historis Anda. Secara statistik, target ini sangat mungkin dicapai tanpa adanya perubahan struktural besar."
-    } else if (diff_from_avg <= 2.5 * volatility) {
-      feasibility <- "Cukup Menantang (Membutuhkan Pertumbuhan Ekstra)"
-      feasibility_color <- "#ffc107"
-      feasibility_bg <- "rgba(255, 193, 7, 0.15)"
-      feasibility_border <- "rgba(255, 193, 7, 0.45)"
-      feasibility_desc <- "Target ini melebihi tren pertumbuhan rata-rata historis tetapi masih dalam batas deviasi wajar. Dibutuhkan upaya promosi atau ekspansi tambahan untuk mencapainya."
-    } else {
-      feasibility <- "Sangat Ambisius (Skenario Optimis/Ekstrem)"
-      feasibility_color <- "#dc3545"
-      feasibility_bg <- "rgba(220, 53, 69, 0.15)"
-      feasibility_border <- "rgba(220, 53, 69, 0.45)"
-      feasibility_desc <- "Target ini membutuhkan laju pertumbuhan yang sangat tinggi di luar kebiasaan data historis. Ini tergolong skenario yang sangat optimis dan mungkin memerlukan lompatan teknologi/kebijakan ekstrem."
-    }
-    
-    best_type <- tryCatch({ best_model_type() }, error = function(e) NULL)
-    model_forecast_val <- NA
-    if (!is.null(best_type)) {
-      best_fc <- NULL
-      if (best_type == "SES" && "SES" %in% input$selected_methods) best_fc <- model_ses_full()
-      if (best_type == "DES" && "DES" %in% input$selected_methods) best_fc <- model_des_full()
-      if (best_type == "TES" && "TES" %in% input$selected_methods) best_fc <- model_tes_full()
-      if (best_type == "ARIMA" && "ARIMA" %in% input$selected_methods) best_fc <- model_arima_full()
-      
-      if (!is.null(best_fc)) {
-        model_forecast_val <- as.numeric(best_fc$mean)[h]
+
+    req_growth_pct <- ((target_val / last_val)^(1 / h) - 1) * 100
+
+    # Probabilitas pencapaian dari distribusi ramalan model terbaik (mean & interval 95%)
+    mods <- full_models()
+    best_type <- best_model_type()
+    best_fc <- if (!is.null(best_type) && !is.null(mods[[best_type]]$fc)) mods[[best_type]]$fc else NULL
+
+    prob_text <- "N/A"
+    model_forecast_val <- NA_real_
+    feasibility <- "Belum Dapat Dievaluasi"
+    feas_color <- "#6E6E73"
+    feas_bg <- "rgba(148, 163, 184, 0.12)"
+    feas_desc <- "Aktifkan minimal satu model untuk mengevaluasi probabilitas pencapaian target."
+
+    if (!is.null(best_fc) && h <= length(best_fc$mean)) {
+      model_forecast_val <- as.numeric(best_fc$mean)[h]
+      upper_95 <- as.numeric(best_fc$upper[h, 2])
+      sd_h <- abs(upper_95 - model_forecast_val) / 1.96
+      prob_achieve <- if (is.finite(sd_h) && sd_h > 0) {
+        (1 - pnorm((target_val - model_forecast_val) / sd_h)) * 100
+      } else {
+        if (model_forecast_val >= target_val) 95 else 5
+      }
+      prob_text <- paste0(round(prob_achieve, 1), "%")
+
+      if (prob_achieve >= 40) {
+        feasibility <- "Sangat Realistis"
+        feas_color <- "#1E8E3E"
+        feas_bg <- "rgba(46, 194, 126, 0.14)"
+        feas_desc <- "Target berada dalam rentang proyeksi wajar model terbaik dengan probabilitas pencapaian tinggi."
+      } else if (prob_achieve >= 15) {
+        feasibility <- "Cukup Menantang"
+        feas_color <- "#F5B83D"
+        feas_bg <- "rgba(245, 184, 61, 0.14)"
+        feas_desc <- "Target melampaui proyeksi rata-rata model; membutuhkan dorongan atau intervensi tambahan."
+      } else {
+        feasibility <- "Sangat Ambisius (Ekstrem)"
+        feas_color <- "#D93025"
+        feas_bg <- "rgba(240, 106, 106, 0.14)"
+        feas_desc <- "Target berada jauh di atas batas atas ketidakpastian statistik model; diperlukan perubahan struktural besar."
       }
     }
-    
+
     v_freq <- as.numeric(input$freq_choice)
-    freq_label <- if(v_freq == 12) "Bulan" else if(v_freq == 52) "Minggu" else "Tahun"
-    
-    forecast_comparison_html <- ""
-    if (!is.na(model_forecast_val)) {
+    freq_label <- if (v_freq == 12) "Bulan" else if (v_freq == 52) "Minggu" else "Tahun"
+
+    gap_html <- ""
+    if (is.finite(model_forecast_val)) {
       gap <- target_val - model_forecast_val
       gap_pct <- (gap / model_forecast_val) * 100
-      
-      if (gap > 0) {
-        comparison_desc <- paste0(
-          "Model terbaik memproyeksikan nilai sebesar <b>", format(round(model_forecast_val, 2), big.mark = ","), "</b>. ",
-          "Terdapat gap kekurangan sebesar <span style='color: #dc3545; font-weight: bold;'>", format(round(gap, 2), big.mark = ","), " (", round(gap_pct, 2), "%)</span> dibanding target Anda."
-        )
+      gap_desc <- if (gap > 0) {
+        paste0("Proyeksi model terbaik: <b>", format(round(model_forecast_val, 2), big.mark = ","),
+               "</b>. Gap kekurangan: <span style='color: #D93025; font-weight: 700;'>",
+               format(round(gap, 2), big.mark = ","), " (", round(gap_pct, 2), "%)</span>.")
       } else {
-        comparison_desc <- paste0(
-          "Model terbaik memproyeksikan nilai sebesar <b>", format(round(model_forecast_val, 2), big.mark = ","), "</b>. ",
-          "Kabar baik! Proyeksi model <span style='color: #28a745; font-weight: bold;'>melampaui target</span> Anda sebesar ", format(round(abs(gap), 2), big.mark = ","), " (", round(abs(gap_pct), 2), "%)."
-        )
+        paste0("Proyeksi model terbaik: <b>", format(round(model_forecast_val, 2), big.mark = ","),
+               "</b>. Proyeksi <span style='color: #1E8E3E; font-weight: 700;'>melampaui target</span> sebesar ",
+               format(round(abs(gap), 2), big.mark = ","), " (", round(abs(gap_pct), 2), "%).")
       }
-      
-      forecast_comparison_html <- paste0(
-        "<p style='margin-top: 10px; margin-bottom: 5px; font-size: 14px;'><b>Perbandingan dengan Ramalan Model:</b></p>",
-        "<div style='font-size: 13px; color: #cbd5e1; line-height: 1.5;'>", comparison_desc, "</div>"
-      )
+      gap_html <- paste0("<div style='font-size: 13px; color: #3A3A3C; margin-top: 10px;'>", gap_desc, "</div>")
     }
-    
+
     HTML(paste0(
-      "<div style='border: 1px solid ", feasibility_border, "; padding: 18px; border-radius: 12px; background-color: ", feasibility_bg, ";'>",
-      "  <h4 style='margin-top: 0; font-weight: 700; color: #ffffff;'>Analisis Kelayakan & Perencanaan Target:</h4>",
-      "  <table style='width: 100%; margin-bottom: 12px; border-collapse: collapse; color: #ffffff;'>",
-      "    <tr><td style='padding: 6px 0; color: #cbd5e1; width: 45%;'>Nilai Awal (Terbaru):</td><td style='font-weight: 600; font-size: 15px;'>", format(round(last_val, 2), big.mark = ","), "</td></tr>",
-      "    <tr><td style='padding: 6px 0; color: #cbd5e1;'>Target Nilai (Periode Ke-", h, "):</td><td style='font-weight: 600; font-size: 15px; color: #ffc107;'>", format(round(target_val, 2), big.mark = ","), "</td></tr>",
-      "    <tr><td style='padding: 6px 0; color: #cbd5e1;'>Pertumbuhan Diperlukan (per ", freq_label, "):</td><td style='font-weight: 600; font-size: 15px;'>", round(req_growth_pct, 2), "%</td></tr>",
-      "    <tr><td style='padding: 6px 0; color: #cbd5e1;'>Historis Rata-rata Pertumbuhan:</td><td style='font-weight: 500;'>", round(avg_hist_growth * 100, 2), "% (Volatilitas: ±", round(volatility * 100, 2), "%)</td></tr>",
+      "<div style='border: 1px solid ", feas_color, "; padding: 18px; border-radius: 12px; background: ", feas_bg, ";'>",
+      "  <h4 style='margin: 0 0 12px 0; font-weight: 700; color: #1D1D1F;'>Analisis Kelayakan &amp; Probabilitas Target</h4>",
+      "  <table style='width: 100%; margin-bottom: 10px; border-collapse: collapse;'>",
+      "    <tr><td style='padding: 5px 0; color: #6E6E73; width: 48%;'>Nilai Awal (Terbaru):</td><td style='font-weight: 600; color: #1D1D1F; font-variant-numeric: tabular-nums;'>", format(round(last_val, 2), big.mark = ","), "</td></tr>",
+      "    <tr><td style='padding: 5px 0; color: #6E6E73;'>Target Nilai (Periode Ke-", h, "):</td><td style='font-weight: 700; color: #F5B83D; font-variant-numeric: tabular-nums;'>", format(round(target_val, 2), big.mark = ","), "</td></tr>",
+      "    <tr><td style='padding: 5px 0; color: #6E6E73;'>Pertumbuhan Dibutuhkan (per ", freq_label, "):</td><td style='font-weight: 600; color: #1D1D1F;'>", round(req_growth_pct, 2), "%</td></tr>",
+      "    <tr><td style='padding: 5px 0; color: #6E6E73;'>Probabilitas Pencapaian (Distribusi Forecast):</td><td style='font-weight: 700; color: ", feas_color, ";'>", prob_text, "</td></tr>",
       "  </table>",
-      "  <div style='font-size: 14px; margin-top: 10px;'><b>Status Kelayakan Target:</b> <span style='color: ", feasibility_color, "; font-weight: bold; font-size: 15px;'>", feasibility, "</span></div>",
-      "  <p style='margin-top: 5px; font-size: 13px; line-height: 1.5; color: #cbd5e1; font-style: italic;'>", feasibility_desc, "</p>",
-      "  <hr style='border-top: 1px solid rgba(255,255,255,0.15); margin: 12px 0;'>",
-      forecast_comparison_html,
+      "  <div style='font-size: 14px;'><b>Status Kelayakan:</b> <span style='color: ", feas_color, "; font-weight: 700;'>", feasibility, "</span></div>",
+      "  <p style='margin: 6px 0 0 0; font-size: 13px; color: #48484A; font-style: italic;'>", feas_desc, "</p>",
+      gap_html,
       "</div>"
     ))
   })
