@@ -2,7 +2,7 @@
 
 An interactive **R Shiny** web application for end-to-end time series analysis, multi-model forecasting, residual diagnostics, and target growth planning.
 
-**Live Demo:** [foresightdashboard.shinyapps.io/Foresight-Time-Series](https://foresightdashboard.shinyapps.io/TimeSeriesForesight/)
+**Live Demo:** [foresightdashboard.shinyapps.io/TimeSeriesForesight](https://foresightdashboard.shinyapps.io/TimeSeriesForesight/)
 
 ---
 
